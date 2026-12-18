@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: loopit
+      POSTGRES_USER: loopit
+      POSTGRES_PASSWORD: loopit
+    ports:
+      - "5432:5432"
+    volumes:
+      - loopit-postgres:/var/lib/postgresql/data
+      - ./apps/api/migrations:/docker-entrypoint-initdb.d:ro
+
+volumes:
+  loopit-postgres:
