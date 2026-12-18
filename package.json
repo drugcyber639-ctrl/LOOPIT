@@ -1,0 +1,28 @@
+{
+  "name": "loopit",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w apps/api",
+    "dev:web": "npm run dev -w apps/web",
+    "dev:mobile": "npm run start -w apps/mobile",
+    "test": "npm run test -w apps/api",
+    "typecheck": "npm run typecheck -w apps/mobile",
+    "lint": "npm run lint -w apps/mobile",
+    "build": "npm run build -w apps/web"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "overrides": {
+    "postcss": "^8.5.23",
+    "expo-router": {
+      "query-string": {
+        "decode-uri-component": "^0.5.1"
+      },
+      "semver": "^7.8.6"
+    }
+  }
+}
