@@ -137,6 +137,7 @@ test("concurrent profile bootstrap retries converge on one profile", { skip: !po
 
 test("end-to-end registration, verified login, profile bootstrap, feed, comments, refresh and logout", { skip: !pool }, async () => {
   const accessToken = "synthetic-access-token-for-live-api-journey";
+  const rotatedAccessToken = "synthetic-rotated-access-token-for-live-api-journey";
   const refreshToken = "synthetic-refresh-token-for-live-api-journey";
   const rotatedRefreshToken = "rotated-refresh-token-for-live-api-journey";
   const sessionSecret = "synthetic-live-api-session-secret-long-enough";
@@ -151,7 +152,7 @@ test("end-to-end registration, verified login, profile bootstrap, feed, comments
       identity: { authUserId: journeyAuthId, email, emailConfirmedAt: "2026-12-19T00:00:00.000Z" }
     }),
     refreshSession: async () => ({
-      accessToken: "rotated-access-token-for-live-api-journey",
+      accessToken: rotatedAccessToken,
       refreshToken: rotatedRefreshToken,
       expiresIn: 3600,
       identity: { authUserId: journeyAuthId, email, emailConfirmedAt: "2026-12-19T00:00:00.000Z" }
@@ -161,7 +162,7 @@ test("end-to-end registration, verified login, profile bootstrap, feed, comments
     updatePassword: async (token, password) => ({ updated: token === accessToken && password === "new-very-strong-password" })
   };
   const verifyUser = async (token) => {
-    assert.equal(token, accessToken);
+    assert.ok([accessToken, rotatedAccessToken].includes(token));
     return { authUserId: journeyAuthId, email, emailConfirmedAt: "2026-12-19T00:00:00.000Z" };
   };
   const app = express();
@@ -257,6 +258,42 @@ test("end-to-end registration, verified login, profile bootstrap, feed, comments
     });
     assert.equal(logout.response.status, 204);
     assert.equal(signedOutToken, accessToken);
+
+    const webLogin = await request("/api/auth/login", {
+      method: "POST",
+      headers: { "X-Loopit-Client": "web" },
+      body: JSON.stringify({ email, password: "a-very-strong-password" })
+    });
+    assert.equal(webLogin.response.status, 200);
+    assert.equal(webLogin.body.authenticated, true);
+    assert.equal(webLogin.body.accessToken, undefined);
+    let webCookie = webLogin.response.headers.get("set-cookie");
+    assert.match(webCookie, /HttpOnly/);
+    assert.match(webCookie, /SameSite=Strict/);
+    assert.match(webCookie, /Max-Age=2592000/);
+    webCookie = webCookie.split(";")[0];
+
+    const webMe = await request("/api/me", { headers: { Cookie: webCookie } });
+    assert.equal(webMe.response.status, 200);
+    assert.equal(webMe.body.user.auth_user_id, journeyAuthId);
+
+    const webRefresh = await request("/api/auth/refresh", {
+      method: "POST",
+      headers: { Cookie: webCookie, "X-Loopit-Client": "web" }
+    });
+    assert.equal(webRefresh.response.status, 200);
+    assert.equal(webRefresh.body.refreshed, true);
+    webCookie = webRefresh.response.headers.get("set-cookie").split(";")[0];
+
+    const webMeAfterRefresh = await request("/api/me", { headers: { Cookie: webCookie } });
+    assert.equal(webMeAfterRefresh.response.status, 200);
+    const webLogout = await request("/api/auth/logout", {
+      method: "POST",
+      headers: { Cookie: webCookie, "X-Loopit-Client": "web" }
+    });
+    assert.equal(webLogout.response.status, 204);
+    assert.equal(signedOutToken, rotatedAccessToken);
+    assert.match(webLogout.response.headers.get("set-cookie"), /Max-Age=0/);
 
     const legacy = await pool.query(
       "SELECT COUNT(*)::int AS count, COUNT(auth_user_id)::int AS linked FROM public.users WHERE email LIKE 'legacy-%@example.test'"
