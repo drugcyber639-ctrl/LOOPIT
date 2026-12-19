@@ -66,7 +66,7 @@ test("password login rejects sessions without explicit email verification", asyn
   });
   await assert.rejects(
     auth.signInWithPassword({ email: user.email, password: "a-very-strong-password" }),
-    (error) => error instanceof SupabaseAuthApiError && error.code === "EMAIL_NOT_VERIFIED"
+    (error) => error.code === "EMAIL_NOT_VERIFIED" && error.status === 403
   );
 });
 
