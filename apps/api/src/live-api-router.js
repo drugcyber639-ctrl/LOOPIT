@@ -37,7 +37,10 @@ export function createLiveApiRouter({
         email: z.string().email(),
         password: z.string().min(8).max(128)
       }).parse(req.body);
-      const result = await authApi.signUp(body);
+      const redirectTo = req.get("x-loopit-client") === "mobile"
+        ? process.env.SUPABASE_MOBILE_REDIRECT_URL
+        : process.env.SUPABASE_WEB_REDIRECT_URL;
+      const result = await authApi.signUp({ ...body, redirectTo });
       return res.status(202).json(result);
     } catch (error) { return next(error); }
   });
@@ -78,7 +81,10 @@ export function createLiveApiRouter({
   router.post("/auth/recover", rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
     try {
       const body = z.object({ email: z.string().email() }).parse(req.body);
-      await authApi.recoverPassword(body.email);
+      const redirectTo = req.get("x-loopit-client") === "mobile"
+        ? process.env.SUPABASE_MOBILE_REDIRECT_URL
+        : process.env.SUPABASE_WEB_REDIRECT_URL;
+      await authApi.recoverPassword(body.email, redirectTo);
       return res.status(202).json({
         accepted: true,
         message: "If the account exists, password recovery instructions will be sent."
