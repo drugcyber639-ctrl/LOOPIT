@@ -3,6 +3,25 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:4000";
+let webRefreshInFlight: Promise<boolean> | null = null;
+
+async function refreshWebSession() {
+  if (webRefreshInFlight) return webRefreshInFlight;
+  webRefreshInFlight = (async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Loopit-Client": "web" },
+        credentials: "include"
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  })();
+  try { return await webRefreshInFlight; }
+  finally { webRefreshInFlight = null; }
+}
 
 type Post = {
   id: string;
@@ -46,12 +65,7 @@ function App() {
       "/api/auth/refresh", "/api/auth/logout", "/api/auth/password"
     ];
     if (response.status === 401 && !publicAuthPaths.includes(path)) {
-      const refreshed = await fetch(`${API_URL}/api/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Loopit-Client": "web" },
-        credentials: "include"
-      });
-      if (refreshed.ok) response = await send();
+      if (await refreshWebSession()) response = await send();
     }
     const text = await response.text();
     const data = text ? JSON.parse(text) : {};
