@@ -35,8 +35,11 @@ function redirectUrl(value) {
   try { url = new URL(value); } catch {
     throw new SupabaseAuthApiError("INVALID_REDIRECT", "The authentication redirect URL is invalid.", 400);
   }
-  if (url.protocol !== "https:" && url.hostname !== "localhost") {
-    throw new SupabaseAuthApiError("INVALID_REDIRECT", "The authentication redirect URL must use HTTPS.", 400);
+  const secureWebUrl = url.protocol === "https:";
+  const localDevelopmentUrl = url.hostname === "localhost";
+  const registeredMobileCallback = url.protocol === "loopit:" && url.hostname === "auth" && url.pathname === "/callback";
+  if (!secureWebUrl && !localDevelopmentUrl && !registeredMobileCallback) {
+    throw new SupabaseAuthApiError("INVALID_REDIRECT", "The authentication redirect URL must be HTTPS or the registered LOOPIT mobile callback.", 400);
   }
   return url.toString();
 }
@@ -92,12 +95,13 @@ export function createSupabaseAuthApi({
   }
 
   return Object.freeze({
-    async signUp({ email, password, displayName }) {
+    async signUp({ email, password, displayName, redirectTo }) {
       const validEmail = emailSchema.parse(email).toLowerCase();
       const validPassword = passwordSchema.parse(password);
       const name = z.string().trim().min(1).max(80).parse(displayName);
       const query = new URLSearchParams();
-      if (configuredRedirect) query.set("redirect_to", configuredRedirect);
+      const targetRedirect = redirectUrl(redirectTo) || configuredRedirect;
+      if (targetRedirect) query.set("redirect_to", targetRedirect);
       const suffix = query.size ? `?${query.toString()}` : "";
       const result = await request(`signup${suffix}`, {
         body: { email: validEmail, password: validPassword, data: { display_name: name } }
@@ -161,10 +165,11 @@ export function createSupabaseAuthApi({
       await request("logout", { token: accessToken });
     },
 
-    async recoverPassword(email) {
+    async recoverPassword(email, redirectToOverride) {
       const validEmail = emailSchema.parse(email).toLowerCase();
       const query = new URLSearchParams();
-      if (configuredRedirect) query.set("redirect_to", configuredRedirect);
+      const targetRedirect = redirectUrl(redirectToOverride) || configuredRedirect;
+      if (targetRedirect) query.set("redirect_to", targetRedirect);
       const suffix = query.size ? `?${query.toString()}` : "";
       await request(`recover${suffix}`, {
         body: { email: validEmail }
