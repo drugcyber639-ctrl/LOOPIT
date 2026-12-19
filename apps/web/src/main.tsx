@@ -14,7 +14,7 @@ type Post = {
 };
 type Profile = { id: string; name: string; email: string; auth_user_id: string };
 
-type AuthMode = "login" | "register" | "recover";
+type AuthMode = "login" | "register" | "recover" | "reset";
 
 function App() {
   const [posts, setPosts] = useState<Post[]>([]);
@@ -23,6 +23,7 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [recoveryToken, setRecoveryToken] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -39,7 +40,7 @@ function App() {
     let response = await send();
     const publicAuthPaths = [
       "/api/auth/login", "/api/auth/register", "/api/auth/recover",
-      "/api/auth/refresh", "/api/auth/logout"
+      "/api/auth/refresh", "/api/auth/logout", "/api/auth/password"
     ];
     if (response.status === 401 && !publicAuthPaths.includes(path)) {
       const refreshed = await fetch(`${API_URL}/api/auth/refresh`, {
@@ -62,7 +63,14 @@ function App() {
 
   useEffect(() => {
     if (window.location.pathname === "/auth/callback") {
-      setStatus("Email verification completed. Sign in to continue.");
+      const callback = new URLSearchParams(window.location.hash.slice(1));
+      if (callback.get("type") === "recovery" && callback.get("access_token")) {
+        setRecoveryToken(callback.get("access_token") || "");
+        setMode("reset");
+        setStatus("Choose a new password to finish account recovery.");
+      } else {
+        setStatus("Email verification completed. Sign in to continue.");
+      }
     }
     void loadFeed();
     void request("/api/me").then((data) => setProfile(data.user)).catch(() => setProfile(null));
@@ -83,6 +91,19 @@ function App() {
         setStatus("Account created. Verify your email using the link we sent, then sign in.");
         setMode("login");
         setPassword("");
+        return;
+      }
+      if (mode === "reset") {
+        await request("/api/auth/password", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${recoveryToken}` },
+          body: JSON.stringify({ password })
+        });
+        window.history.replaceState(null, "", window.location.pathname);
+        setRecoveryToken("");
+        setPassword("");
+        setMode("login");
+        setStatus("Password updated. Sign in with your new password.");
         return;
       }
       if (mode === "recover") {
@@ -129,7 +150,7 @@ function App() {
     }
   }
 
-  const submitLabel = mode === "login" ? "Sign in" : mode === "register" ? "Create account" : "Send recovery email";
+  const submitLabel = mode === "login" ? "Sign in" : mode === "register" ? "Create account" : mode === "recover" ? "Send recovery email" : "Update password";
 
   return (
     <main>
@@ -148,7 +169,7 @@ function App() {
             ) : null}
             <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email" required />
             {mode !== "recover" ? (
-              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Password" required />
+              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={mode === "reset" ? "New password (8+ characters)" : "Password"} minLength={mode === "reset" ? 8 : undefined} required />
             ) : null}
             <button type="submit" disabled={busy}>{busy ? "Please wait…" : submitLabel}</button>
             <div className="auth-links">
