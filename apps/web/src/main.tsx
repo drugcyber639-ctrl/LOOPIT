@@ -61,6 +61,9 @@ function App() {
   }
 
   useEffect(() => {
+    if (window.location.pathname === "/auth/callback") {
+      setStatus("Email verification completed. Sign in to continue.");
+    }
     void loadFeed();
     void request("/api/me").then((data) => setProfile(data.user)).catch(() => setProfile(null));
   }, []);
@@ -74,6 +77,7 @@ function App() {
       if (mode === "register") {
         await request("/api/auth/register", {
           method: "POST",
+          headers: { "X-Loopit-Client": "web" },
           body: JSON.stringify({ displayName, email, password })
         });
         setStatus("Account created. Verify your email using the link we sent, then sign in.");
@@ -84,6 +88,7 @@ function App() {
       if (mode === "recover") {
         await request("/api/auth/recover", {
           method: "POST",
+          headers: { "X-Loopit-Client": "web" },
           body: JSON.stringify({ email })
         });
         setStatus("If the account exists, password recovery instructions will be sent.");
