@@ -50,15 +50,17 @@ test("native callback redirects are accepted only for the registered LOOPIT sche
     redirectTo: "loopit://auth/callback"
   });
   assert.match(urlSeen, /redirect_to=loopit%3A%2F%2Fauth%2Fcallback/);
-  await assert.rejects(
-    auth.signUp({
-      email: user.email,
-      password: "a-very-strong-password",
-      displayName: "Member",
-      redirectTo: "javascript:alert(1)"
-    }),
-    (error) => error.code === "INVALID_REDIRECT"
-  );
+  for (const redirectTo of ["javascript:alert(1)", "ftp://localhost/callback"]) {
+    await assert.rejects(
+      auth.signUp({
+        email: user.email,
+        password: "a-very-strong-password",
+        displayName: "Member",
+        redirectTo
+      }),
+      (error) => error.code === "INVALID_REDIRECT"
+    );
+  }
 });
 
 test("GoTrue email-not-confirmed and invalid-credential errors are mapped safely", async () => {
