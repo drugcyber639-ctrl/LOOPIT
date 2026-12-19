@@ -182,14 +182,15 @@ test("end-to-end registration, verified login, profile bootstrap, feed, comments
   };
 
   try {
+    const profileCountBeforeSignup = await pool.query("SELECT COUNT(*)::int AS count FROM public.users");
     const registration = await request("/api/auth/register", {
       method: "POST",
       body: JSON.stringify({ displayName: "Journey Member", email, password: "a-very-strong-password" })
     });
     assert.equal(registration.response.status, 202);
     assert.equal(registration.body.confirmationRequired, true);
-    const beforeBootstrap = await pool.query("SELECT COUNT(*)::int AS count FROM public.users");
-    assert.equal(beforeBootstrap.rows[0].count, 7);
+    const afterSignup = await pool.query("SELECT COUNT(*)::int AS count FROM public.users");
+    assert.equal(afterSignup.rows[0].count, profileCountBeforeSignup.rows[0].count);
 
     await pool.query("INSERT INTO auth.users (id) VALUES ($1)", [journeyAuthId]);
     const login = await request("/api/auth/login", {
