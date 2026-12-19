@@ -1,0 +1,40 @@
+name: LOOPIT CI
+
+on:
+  push:
+    branches:
+      - phase2/security-supabase-foundation
+  pull_request:
+    branches:
+      - phase2/security-supabase-foundation
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loopit-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: API, web, and mobile checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out authorized branch
+        uses: actions/checkout@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: API unit tests
+        run: npm test
+      - name: Mobile TypeScript check
+        run: npm run typecheck
+      - name: Mobile lint
+        run: npm run lint
+      - name: Web production build
+        run: npm run build
