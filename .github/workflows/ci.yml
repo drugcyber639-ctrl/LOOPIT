@@ -45,8 +45,10 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         shell: bash
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          if [[ "${GITHUB_EVENT_HEAD_COMMIT_MESSAGE:-}" == *"[apply-safe-audit-fixes]"* ]]; then
+          if [[ "${COMMIT_MESSAGE:-}" == *"[apply-safe-audit-fixes]"* ]]; then
             npm install --package-lock-only --ignore-scripts
           fi
           npm ci
