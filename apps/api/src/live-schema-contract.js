@@ -145,7 +145,7 @@ export async function assertLiveSchema(queryable) {
       missingAccess.push(`missing INSERT on public.${table}`);
     }
     if (access.relrowsecurity && !access.rolbypassrls) {
-      missingAccess.push(`RLS is enabled on public.${table}; this API mode requires a separately reviewed server database role or policies`);
+      missingAccess.push(`RLS is enabled on public.${table}; this API mode requires a server database role with BYPASSRLS`);
     }
   }
   if (missingTables.length || missingColumns.length || missingConstraints.length || missingAccess.length) {
