@@ -12,6 +12,7 @@ import { optionalAuth, requireAdmin, requireAuth, signToken, verifyToken } from 
 import { config, validateConfig } from "./config.js";
 import { acceptsUploadMime, inspectMediaFile, rateLimit } from "./security.js";
 import { verifyStripeSignature } from "./payments.js";
+import { assertApplicationSchema } from "./schema-guard.js";
 
 validateConfig();
 const app = express();
@@ -875,4 +876,12 @@ app.use((error, _req, res, _next) => {
 });
 
 const port = Number(process.env.PORT || 4000);
-server.listen(port, "0.0.0.0", () => console.log(`LOOPIT API listening on http://0.0.0.0:${port}`));
+try {
+  const schema = await assertApplicationSchema(pool);
+  console.info(`Validated ${schema.checkedTables.length} application tables before accepting traffic`);
+  server.listen(port, "0.0.0.0", () => console.log(`LOOPIT API listening on http://0.0.0.0:${port}`));
+} catch (error) {
+  console.error("LOOPIT API startup blocked by database schema compatibility check:", error.message);
+  await pool.end();
+  process.exitCode = 1;
+}
