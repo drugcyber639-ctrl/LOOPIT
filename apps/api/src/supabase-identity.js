@@ -145,16 +145,18 @@ export async function bootstrapApplicationProfile(client, authUser, displayName)
 export function createSupabaseIdentityMiddleware({
   queryable,
   allowUnlinkedProfile = false,
-  verifyUser = verifySupabaseAccessToken
+  verifyUser = verifySupabaseAccessToken,
+  getToken = (req) => {
+    const authorization = req.headers.authorization;
+    return typeof authorization === "string" && authorization.startsWith("Bearer ") ? authorization.slice(7) : null;
+  }
 }) {
   return async function supabaseIdentityMiddleware(req, res, next) {
-    const authorization = req.headers.authorization;
-    if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) {
-      return res.status(401).json({ error: "Authentication required" });
-    }
+    const token = getToken(req);
+    if (!token) return res.status(401).json({ error: "Authentication required" });
 
     try {
-      const identity = await verifyUser(authorization.slice(7));
+      const identity = await verifyUser(token);
       req.authUser = identity;
       if (allowUnlinkedProfile) return next();
 
