@@ -50,7 +50,11 @@ async function send(path: string, options: RequestInit, token: string | null) {
 export async function api(path: string, options: RequestInit = {}) {
   const token = await readAccessToken();
   let response = await send(path, options, token);
-  if (response.status === 401 && token && !path.startsWith("/api/auth/")) {
+  const authPathsWithoutRefresh = [
+    "/api/auth/login", "/api/auth/register", "/api/auth/recover",
+    "/api/auth/refresh", "/api/auth/logout", "/api/auth/password"
+  ];
+  if (response.status === 401 && token && !authPathsWithoutRefresh.includes(path)) {
     const refreshed = await refreshAccessToken();
     if (refreshed) response = await send(path, options, refreshed);
   }
