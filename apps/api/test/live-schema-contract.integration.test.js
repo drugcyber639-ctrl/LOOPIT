@@ -28,8 +28,8 @@ test("synthetic Supabase baseline matches the live schema contract", { skip: !po
   const fixture = await readFile(fixturePath, "utf8");
   await pool.query(fixture);
   await pool.query(`
-    INSERT INTO public.users (name,email)
-    SELECT 'Legacy profile ' || n, 'legacy-' || n || '@example.test'
+    INSERT INTO public.users (id,name,email)
+    SELECT gen_random_uuid(), 'Legacy profile ' || n, 'legacy-' || n || '@example.test'
     FROM generate_series(1,7) AS n
   `);
   await pool.query(
