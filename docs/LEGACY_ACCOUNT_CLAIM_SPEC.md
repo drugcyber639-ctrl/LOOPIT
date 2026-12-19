@@ -30,6 +30,7 @@ Read-only inspection of project `ddotwfribqyhoapebkxv` found:
 - `loopit_finance.wallets` requires `account_kind`, `asset_code`, and a non-null `user_id` for user wallets. Available and reserved units default to zero. A partial unique index enforces one user wallet per `(user_id, asset_code)`.
 - The wallet, wallet ledger, and wallet transaction tables each currently contain zero rows.
 - Wallet `asset_code` has no default. The schema does not establish which asset code(s) a new user must receive.
+- The catalog also surfaced a separate table named `public.\"LOOPIT WALLET \"`. Its row count and relationship to the finance schema could not be verified because the follow-up read-only query failed with an upstream Stripe API 401. Treat it as an unresolved legacy wallet artifact and inspect it before finalizing wallet bootstrap or schema migration design.
 - The production migration ledger currently reports no applied migrations. Do not apply the repository's historical migrations or `003_api_only_access.sql` to production without a separate schema reconciliation and approval.
 
 The existing unique constraint on `auth_user_id` should be retained; no additional uniqueness migration is presently indicated.
