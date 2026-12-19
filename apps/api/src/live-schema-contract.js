@@ -42,11 +42,71 @@ export async function inspectLiveSchema(queryable) {
       }
     }
   }
+  const [constraintResult, indexResult] = await Promise.all([
+    queryable.query(
+      `SELECT tc.table_schema,tc.table_name,tc.constraint_type,kcu.column_name,
+              ccu.table_schema AS foreign_schema,ccu.table_name AS foreign_table,ccu.column_name AS foreign_column
+       FROM information_schema.table_constraints tc
+       LEFT JOIN information_schema.key_column_usage kcu
+         ON tc.constraint_catalog=kcu.constraint_catalog
+        AND tc.constraint_schema=kcu.constraint_schema
+        AND tc.constraint_name=kcu.constraint_name
+       LEFT JOIN information_schema.constraint_column_usage ccu
+         ON tc.constraint_catalog=ccu.constraint_catalog
+        AND tc.constraint_schema=ccu.constraint_schema
+        AND tc.constraint_name=ccu.constraint_name
+       WHERE tc.table_schema='public' AND tc.table_name = ANY($1::text[])
+         AND tc.constraint_type IN ('PRIMARY KEY','UNIQUE','FOREIGN KEY')`,
+      [["users", "posts", "comments"]]
+    ),
+    queryable.query(
+      `SELECT schemaname,tablename,indexdef
+       FROM pg_indexes
+       WHERE schemaname='public' AND tablename = ANY($1::text[])`,
+      [["users", "posts", "comments"]]
+    )
+  ]);
+
+  const uniqueKeys = new Set();
+  for (const row of constraintResult.rows) {
+    if (row.constraint_type === "UNIQUE" || row.constraint_type === "PRIMARY KEY") {
+      uniqueKeys.add(`${row.table_schema}.${row.table_name}(${row.column_name})`);
+    }
+  }
+  for (const row of indexResult.rows) {
+    if (/CREATE UNIQUE INDEX/i.test(row.indexdef)) {
+      const columns = row.indexdef.match(/\(([^)]+)\)/)?.[1] || "";
+      for (const column of columns.split(",").map((part) => part.trim().replace(/"/g, ""))) {
+        uniqueKeys.add(`${row.schemaname}.${row.tablename}(${column})`);
+      }
+    }
+  }
+
+  const foreignKeys = new Set(constraintResult.rows
+    .filter((row) => row.constraint_type === "FOREIGN KEY")
+    .map((row) => `${row.table_schema}.${row.table_name}(${row.column_name})->${row.foreign_schema}.${row.foreign_table}(${row.foreign_column})`));
+
+  const requiredUniqueKeys = [
+    "public.users(email)",
+    "public.users(auth_user_id)"
+  ];
+  const requiredForeignKeys = [
+    "public.users(auth_user_id)->auth.users(id)",
+    "public.posts(author_id)->public.users(id)",
+    "public.comments(post_id)->public.posts(id)",
+    "public.comments(author_id)->public.users(id)"
+  ];
+  const missingConstraints = [
+    ...requiredUniqueKeys.filter((key) => !uniqueKeys.has(key)).map((key) => ({ type: "UNIQUE", key })),
+    ...requiredForeignKeys.filter((key) => !foreignKeys.has(key)).map((key) => ({ type: "FOREIGN KEY", key }))
+  ];
+
   return {
-    compatible: missingTables.length === 0 && missingColumns.length === 0,
+    compatible: missingTables.length === 0 && missingColumns.length === 0 && missingConstraints.length === 0,
     checkedTables: tableNames.map(({ schema, table }) => `${schema}.${table}`),
     missingTables,
-    missingColumns
+    missingColumns,
+    missingConstraints
   };
 }
 
@@ -57,7 +117,8 @@ export async function assertLiveSchema(queryable) {
   if (!report.compatible) {
     const details = [
       ...report.missingTables.map((table) => `missing table ${table}`),
-      ...report.missingColumns.map(({ schema, table, column }) => `missing column ${schema}.${table}.${column}`)
+      ...report.missingColumns.map(({ schema, table, column }) => `missing column ${schema}.${table}.${column}`),
+      ...report.missingConstraints.map(({ type, key }) => `missing ${type} constraint ${key}`)
     ];
     throw new Error(`Live Supabase schema is incompatible: ${details.join("; ")}`);
   }
