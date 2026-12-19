@@ -122,8 +122,23 @@ jobs:
         run: npm run typecheck
       - name: Mobile lint
         run: npm run lint
-      - name: Web production build
+      - name: Loopit-compatible web build
         run: npm run build
+      - name: Verify Loopit preview bundle
+        shell: bash
+        run: |
+          test -s dist/index.html
+          node --input-type=commonjs <<'NODE'
+          const fs = require('node:fs');
+          const html = fs.readFileSync('dist/index.html', 'utf8');
+          if (!/<script[^>]+src="\.\/assets\//.test(html)) {
+            throw new Error('Expected the built entry script to use a relative ./assets/ URL');
+          }
+          if (/<(?:script|link)[^>]+(?:src|href)="\/(?!\/)/.test(html)) {
+            throw new Error('Found a root-absolute script or stylesheet URL in dist/index.html');
+          }
+          console.log('Loopit preview bundle verified: dist/index.html and relative asset URLs.');
+          NODE
       - name: Commit tested dependency lockfile updates
         if: contains(github.event.head_commit.message, '[apply-safe-audit-fixes]')
         shell: bash
