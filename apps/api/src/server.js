@@ -338,8 +338,8 @@ app.post("/api/auth/bootstrap", requireLiveSupabaseBootstrapIdentity, async (req
   }
 });
 
-app.get("/api/me", requireLiveSupabaseIdentity, (req, res) => {
-  if (!config.supabaseAuthEnabled) return res.status(404).json({ error: "Not found" });
+app.get("/api/me", requireLiveSupabaseIdentity, (req, res, next) => {
+  if (!config.supabaseAuthEnabled) return next();
   return res.json({ user: req.user });
 });
 
