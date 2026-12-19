@@ -135,6 +135,24 @@ test("refresh validates the rotated session and logout sends the bearer token", 
   assert.equal(calls.at(-1).options.headers.Authorization, `Bearer ${session.accessToken}`);
 });
 
+test("password recovery completion verifies the recovery token and updates the Auth user", async () => {
+  const calls = [];
+  const auth = createSupabaseAuthApi({
+    supabaseUrl: baseUrl, publishableKey,
+    fetchImpl: async (url, options) => {
+      calls.push({ url: String(url), options });
+      if (String(url).endsWith("/auth/v1/user") && options.method === "GET") return response(user);
+      if (String(url).endsWith("/auth/v1/user") && options.method === "PUT") return response({ id: user.id });
+      return response({}, 404);
+    }
+  });
+  const result = await auth.updatePassword(accessToken, "new-very-strong-password");
+  assert.equal(result.updated, true);
+  assert.equal(calls[1].options.method, "PUT");
+  assert.equal(calls[1].options.headers.Authorization, `Bearer ${accessToken}`);
+  assert.equal(JSON.parse(calls[1].options.body).password, "new-very-strong-password");
+});
+
 test("recovery requests are sent to Supabase without revealing account existence", async () => {
   let call;
   const auth = createSupabaseAuthApi({
