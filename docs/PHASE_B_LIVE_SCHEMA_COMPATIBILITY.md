@@ -1,0 +1,75 @@
+# Phase B — Live database compatibility assessment
+
+**Scope:** read-only assessment of Supabase project `ddotwfribqyhoapebkxv` on 2026-12-19. No SQL was written. This is an implementation contract, not a migration authorization.
+
+## Verified live shape
+
+### `public.users`
+Columns: `id uuid PK`, `name text NOT NULL`, `email text NOT NULL UNIQUE`, `created_at timestamptz NOT NULL DEFAULT now()`, `auth_user_id uuid NULL UNIQUE REFERENCES auth.users(id) ON DELETE RESTRICT`. Seven rows exist; all seven currently have `auth_user_id IS NULL`. There is no handle, display_name, password_hash, avatar_url, bio, verified, role, or updated_at. Do not infer identity ownership from email.
+
+### `public.posts`
+Columns: `id uuid PK`, `author_id uuid NOT NULL REFERENCES public.users(id)`, `title text NOT NULL`, `slug text NOT NULL UNIQUE`, `body text NOT NULL`, `published boolean NOT NULL DEFAULT false`, `created_at timestamptz NOT NULL DEFAULT now()`. There are nine rows. No media_url, media_type, caption, thumbnail_url, like_count, comment_count, view_count, or media_upload_id.
+
+### `public.comments`
+Columns: `id uuid PK`, `post_id uuid NOT NULL REFERENCES public.posts(id)`, `author_id uuid NOT NULL REFERENCES public.users(id)`, `body text NOT NULL`, `created_at timestamptz NOT NULL DEFAULT now()`. There are fourteen rows. This is the closest table match to the legacy API comment shape.
+
+### `public` tables not present in the live catalog
+No live public `wallets`, `wallet_ledger`, `follows`, `likes`, `conversations`, `conversation_members`, `messages`, `notifications`, `gifts` (catalog), `gift_transactions`, `live_rooms`, `withdrawal_requests`, `payment_events`, `media_uploads`, or `push_devices` were present in the inspected public schema. The two repository SQL migrations describe a different historical database and must not be replayed to create these structures in production.
+
+### `loopit_finance`
+All inspected finance tables have RLS enabled and currently contain zero rows.
+
+- `wallets`: `id uuid PK`, nullable `user_id uuid FK public.users(id)`, `account_kind` constrained to `user|platform`, `asset_code` constrained to uppercase code syntax, `available_units bigint >= 0`, `reserved_units bigint >= 0`, timestamps. Partial unique index `(user_id, asset_code) WHERE account_kind='user'`. This is a multi-asset account model, not one coin/cents wallet per user.
+- `wallet_transactions`: UUID PK, globally unique `idempotency_key`, `request_hash bytea`, constrained `kind` and `state` (pending/posted/reversed), created/posted timestamps.
+- `wallet_ledger`: identity bigint PK, FK `transaction_id` and `wallet_id`, `bucket` constrained to available/reserved, nonzero `amount_units bigint`, created timestamp; unique `(transaction_id,wallet_id,bucket)`. No `user_id`, `kind`, `asset`, `amount`, `description`, `reference_type`, `reference_id`, or API-style idempotency column.
+- `gifts`: transaction records with sender/creator user IDs, transaction ID, asset_code, amount_units and timestamp; it is not the API's gift catalog (`name,coin_cost,animation_url,active`).
+- `creator_earnings`: creator_user_id, gift_id, transaction_id, asset_code, amount_units, created_at.
+- `withdrawal_requests`: user_id, idempotency_key, reserve_transaction_id (required unique FK), optional settlement_transaction_id, asset_code, amount_units, status, requested_at, resolved_at. No cents or payout_destination.
+- `payment_events`: provider, provider_event_id, payload_hash, event_type, status, optional transaction_id, received/processed timestamps. No API `event_id,payment_id,user_id,coin_amount,currency,amount_minor`.
+- `idempotency_records`: scope, idempotency_key, request_hash, status, optional transaction_id/response, timestamps.
+
+Finance uniqueness includes provider+provider_event_id, transaction idempotency key, wallet user+asset partial uniqueness, and transaction/wallet/bucket ledger uniqueness. Do not bypass the transaction/ledger model with direct balance updates.
+
+## API incompatibility inventory
+
+The following inventory is from `apps/api/src/server.js`, `apps/api/src/auth.js`, and the historical migrations. All references below are incompatible with the verified live catalog unless explicitly marked partial.
+
+| API area / query assumptions | Actual incompatibility | Required disposition |
+|---|---|---|
+| Register/login: users.handle, display_name, password_hash, avatar_url, bio, verified, role; insert wallet | Those profile/auth columns and public wallets do not exist; Supabase Auth is not the API's custom bcrypt identity | Replace password endpoints with Supabase Auth flows; map Auth UUID to profile ID only through auth_user_id. Never create/link legacy row by email |
+| `/api/me`, profile patch, admin role | Missing profile fields/role/updated_at; `req.user.sub` is currently assumed to equal profile ID | Introduce verified Auth context plus server-resolved profile ID; profile updates limited to supported fields until reviewed additive design |
+| Feed: posts media_*, caption, counters; users handle/display_name/avatar_url/verified; follows | posts currently contain title/slug/body/published; user projection fields absent; follows absent | Read feed from existing title/slug/body/published with explicit public visibility rules; add media/follow features only after additive schema proposal and synthetic tests |
+| Upload/publish: media_uploads and posts media_url/media_type/caption/thumbnail_url/media_upload_id | media_uploads absent; all media post columns absent; existing static local disk path is not private Supabase Storage | Keep upload/publish disabled. Design private Storage object key, metadata, ownership, signed read URLs and cleanup before implementation |
+| Comments read/write | comments base columns match; joined user handle/display_name/avatar_url do not. API author_id currently uses Auth token subject, while FK targets profile UUID | Resolve verified Auth UUID -> profile UUID. Join only public.users.name or an approved profile projection; preserve body/post/created_at semantics |
+| Likes: likes table; posts.like_count | likes table and counter absent | Keep disabled until schema migration proposal, unique actor/post key, transactional count or derived count, and cross-user tests |
+| Follows/profile counts: follows table; users.handle/avatar/bio/verified | follows and fields absent | Keep disabled; profile lookup by handle is not supported by current schema |
+| Gift catalog/send: public gifts and gift_transactions; wallets.coin_balance; wallet_ledger legacy columns | Catalog/transaction tables absent in public; finance tables have different meanings and columns; no approved asset code | Keep all gift/coin routes disabled. Design against loopit_finance transactions and ledger only after asset and pricing decisions |
+| Wallet: public wallets coin_balance/earnings_cents/reserved_earnings_cents; wallet_ledger user_id | finance wallets use per-asset available_units/reserved_units; ledger references wallet_id and bucket | Rewrite to read-only account/ledger projections only after an approved asset policy; never create a wallet or balance by assumption |
+| Stripe webhook/checkout: public payment_events legacy columns; direct UPDATE wallets; legacy ledger insert | finance payment_events use provider_event_id/payload_hash/event_type/state/transaction_id; balances are ledger-derived/transaction-managed | Keep money movement disabled. Future webhook must verify provider event, hash payload, persist idempotency, create immutable transaction+ledger postings atomically, and never trust client price/balance |
+| Withdrawals/admin rejection: cents, payout_destination, wallet cents columns, legacy ledger | finance withdrawal schema requires asset_code/amount_units/reserve transaction and settlement transaction; no payout_destination field | Keep disabled pending payout ownership review, second reviewer, provider/payout destination design and asset decision |
+| LIVE/admin stats: live_rooms, users handle/display_name/avatar_url; withdrawal_requests legacy columns | live_rooms absent; finance withdrawal columns differ | Do not report these API stats as available. LIVE transport/token flow also remains unimplemented |
+| Notifications/push: notifications and push_devices | Neither public table exists | Keep endpoints disabled until notification ownership, retention, push-token uniqueness and provider design are approved |
+| Messaging/Socket.IO: conversations, conversation_members, messages; users display fields | All messaging tables absent; socket sender currently trusts custom JWT subject | Keep disabled until verified Auth identity and membership tables are designed/tested; never accept client sender IDs |
+| Schema guard | Current guard expects 18 legacy public tables and therefore intentionally rejects the live schema | Replace with a versioned capability guard for the actual profile/content baseline; feature routes must independently require their reviewed capability set |
+
+## Security and policy observations
+
+- `public.users`, `public.posts`, and `public.comments` have RLS enabled. Current inspected policies use `auth.uid() = id` for users and `auth.uid() = author_id` for posts/comments, including own-row select policies. The users policy does not use `auth_user_id`; because profile IDs are distinct from Auth IDs by design, it is not a valid general profile lookup policy for mapped identities. Do not weaken RLS or expose a public list policy as a shortcut.
+- No policies were returned for the inspected `loopit_finance` tables. RLS is enabled; service access must be tightly server-side and must never expose service credentials. Validate schema USAGE/table grants and backend DB role separately before any runtime finance access.
+- Finance table checks and uniqueness constraints are important invariants; retain them and add tests around transaction state transitions and non-negative balances.
+- Existing profile IDs and all seven legacy rows must remain unchanged. Bootstrap inserts a new profile only after a verified Auth user exists. If email collides with an unlinked legacy row, return a generic claim-required response; do not attach auth_user_id.
+- Existing public profile ID, Supabase Auth UUID, and any future finance wallet ID are three distinct identifiers. Never interchange them.
+
+## Safe implementation sequence (no production execution authorized)
+
+1. Capture schema snapshot and verify table grants, RLS policies, constraints, triggers/functions, storage buckets/policies, and the unresolved `public."LOOPIT WALLET "` artifact using read-only inspection.
+2. Build synthetic PostgreSQL fixtures reproducing the exact current profile/content/finance columns, constraints, indexes and RLS. Exercise query contracts and negative authorization cases locally/CI.
+3. Split the API into capability modules. Start with profile/content read routes only; remove the broad startup assumption that every legacy module's tables exist. Keep finance, media, messaging, follows/likes and LIVE routes disabled until their prerequisites exist.
+4. Design additive forward-only migration proposals for missing social capabilities; review them against live constraints, RLS and existing row IDs. Do not execute remotely.
+5. Implement Auth integration with server-side Supabase `auth.getUser(token)` verification, verified-email enforcement, auth_user_id lookup, and an idempotent transactional bootstrap. On an unlinked email collision, do not mutate the legacy profile.
+6. For private media, use a private Storage bucket and short-lived signed URLs after upload ownership verification; remove local public static exposure only when the full replacement is tested.
+7. Finance remains a separate gated milestone with an approved asset catalog, reviewer assignment, payout-provider ownership review, ledger invariants and replay/concurrency tests.
+
+## Verification boundary
+
+This assessment was gathered using read-only schema/catalog queries and GitHub source inspection. It did not run application queries against production, alter Auth settings, execute DDL/DML, create a Supabase branch, or incur staging compute. A local/synthetic Postgres test harness is still required before changing query implementations.
