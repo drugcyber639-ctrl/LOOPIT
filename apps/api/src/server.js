@@ -71,6 +71,7 @@ if (config.supabaseAuthEnabled) {
         "/auth/register", "/auth/login", "/auth/logout", "/auth/recover",
         "/auth/refresh", "/auth/bootstrap", "/auth/password"
       ].includes(path)) ||
+      (supabaseStorageEnabled && method === "POST" && path === "/media/upload-intents") ||
       (/^\/posts\/[0-9a-f-]+\/comments$/i.test(path) && ["GET", "POST"].includes(method));
     if (!allowed) return res.status(404).json({ error: "This API capability is not enabled for the verified live schema." });
     return next();
