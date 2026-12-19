@@ -51,3 +51,15 @@ export async function inspectLiveSchema(queryable) {
 }
 
 export const LIVE_SCHEMA_REQUIREMENTS = REQUIRED_LIVE_COLUMNS;
+
+export async function assertLiveSchema(queryable) {
+  const report = await inspectLiveSchema(queryable);
+  if (!report.compatible) {
+    const details = [
+      ...report.missingTables.map((table) => `missing table ${table}`),
+      ...report.missingColumns.map(({ schema, table, column }) => `missing column ${schema}.${table}.${column}`)
+    ];
+    throw new Error(`Live Supabase schema is incompatible: ${details.join("; ")}`);
+  }
+  return report;
+}
