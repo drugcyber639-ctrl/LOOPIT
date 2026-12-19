@@ -71,6 +71,14 @@ export function createSupabaseAuthApi({
     let data = {};
     try { data = await response.json(); } catch { /* non-JSON error body */ }
     if (!response.ok) {
+      const providerCode = String(data.code || data.error_code || data.error || "").toLowerCase();
+      const providerMessage = String(data.msg || data.message || "").toLowerCase();
+      if (providerCode.includes("email_not_confirmed") || providerMessage.includes("email not confirmed")) {
+        throw new SupabaseAuthApiError("EMAIL_NOT_VERIFIED", "Verify your email before signing in.", 403);
+      }
+      if (providerCode.includes("invalid_credentials") || providerMessage.includes("invalid login credentials")) {
+        throw new SupabaseAuthApiError("INVALID_CREDENTIALS", "Invalid email or password.", 401);
+      }
       const status = response.status === 429 ? 429 : response.status >= 500 ? 503 : 400;
       throw new SupabaseAuthApiError(
         "AUTH_REQUEST_REJECTED",
