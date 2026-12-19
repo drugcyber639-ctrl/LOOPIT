@@ -50,11 +50,11 @@ export default function AuthScreen() {
       if (!data.accessToken || !data.refreshToken) throw new Error("Authentication did not return a valid session.");
       await setSession(data.accessToken, data.refreshToken);
       const pendingName = await getPendingDisplayName();
-      const displayName = name.trim() || pendingName || "LOOPIT Member";
+      const displayName = name.trim() || pendingName || "";
       try {
         await api("/api/auth/bootstrap", {
           method: "POST",
-          body: JSON.stringify({ displayName })
+          body: JSON.stringify(displayName ? { displayName } : {})
         });
         await clearPendingDisplayName();
         router.replace("/(tabs)");
