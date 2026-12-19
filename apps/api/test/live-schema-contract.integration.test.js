@@ -157,7 +157,8 @@ test("end-to-end registration, verified login, profile bootstrap, feed, comments
       identity: { authUserId: journeyAuthId, email, emailConfirmedAt: "2026-12-19T00:00:00.000Z" }
     }),
     signOut: async (token) => { signedOutToken = token; },
-    recoverPassword: async (value) => { recoveredEmail = value; return { accepted: true }; }
+    recoverPassword: async (value) => { recoveredEmail = value; return { accepted: true }; },
+    updatePassword: async (token, password) => ({ updated: token === accessToken && password === "new-very-strong-password" })
   };
   const verifyUser = async (token) => {
     assert.equal(token, accessToken);
@@ -241,6 +242,14 @@ test("end-to-end registration, verified login, profile bootstrap, feed, comments
     });
     assert.equal(recovery.response.status, 202);
     assert.equal(recoveredEmail, email);
+
+    const passwordUpdate = await request("/api/auth/password", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ password: "new-very-strong-password" })
+    });
+    assert.equal(passwordUpdate.response.status, 200);
+    assert.equal(passwordUpdate.body.updated, true);
 
     const logout = await request("/api/auth/logout", {
       method: "POST",
