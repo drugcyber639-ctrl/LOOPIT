@@ -73,12 +73,23 @@ jobs:
         shell: bash
         run: |
           set +e
-          npm audit fix --dry-run --ignore-scripts 2>&1 | tee "$RUNNER_TEMP/npm-audit-fix-preview.txt"
-          status=${PIPESTATUS[0]}
-          echo "AUDIT_FIX_PREVIEW_EXIT=$status"
+          npm audit fix --dry-run --ignore-scripts > "$RUNNER_TEMP/npm-audit-fix-preview.txt" 2>&1
+          preview_status=$?
+          set -e
+          echo "AUDIT_FIX_PREVIEW_EXIT=$preview_status"
           echo "AUDIT_FIX_PREVIEW_SUMMARY"
-          tail -n 30 "$RUNNER_TEMP/npm-audit-fix-preview.txt"
-          exit 0
+          grep -E '^(added |removed |changed |audited |found |up to date|npm error)' "$RUNNER_TEMP/npm-audit-fix-preview.txt" | tail -n 30 || true
+          echo "AUDIT_FIX_PREVIEW_REQUIRES_REVIEW=$([ "$preview_status" -eq 0 ] && echo false || echo true)"
+          echo "AUDIT_FIX_PREVIEW_PACKAGE_DIFF"
+          npm audit --omit=dev --json > "$RUNNER_TEMP/npm-audit-production.json" || true
+          node --input-type=commonjs <<'NODE'
+          const fs = require('node:fs');
+          const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/npm-audit-production.json', 'utf8'));
+          console.log('PRODUCTION_AUDIT_TOTALS', JSON.stringify(report.metadata?.vulnerabilities ?? {}));
+          for (const [name, item] of Object.entries(report.vulnerabilities ?? {})) {
+            console.log('PRODUCTION_AUDIT_PACKAGE', JSON.stringify({ name, severity: item.severity, range: item.range }));
+          }
+          NODE
       - name: Apply compatible dependency updates
         if: contains(github.event.head_commit.message, '[apply-safe-audit-fixes]')
         shell: bash
