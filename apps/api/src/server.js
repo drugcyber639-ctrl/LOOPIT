@@ -15,6 +15,7 @@ import { verifyStripeSignature } from "./payments.js";
 import { assertApplicationSchema } from "./schema-guard.js";
 import { assertLiveSchema } from "./live-schema-contract.js";
 import { createLiveApiRouter } from "./live-api-router.js";
+import { createSupabaseStorageApi } from "./supabase-storage.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
 import {
   createSupabaseIdentityMiddleware, verifySupabaseAccessToken,
@@ -36,6 +37,8 @@ const corsOrigin = (origin, callback) => {
 };
 const io = new SocketServer(server, { cors: { origin: corsOrigin, credentials: true } });
 const supabaseAuth = config.supabaseAuthEnabled ? createSupabaseAuthApi() : null;
+const supabaseStorageEnabled = config.supabaseAuthEnabled && process.env.SUPABASE_MEDIA_PRIVATE_BUCKET_CONFIRMED === "true";
+const supabaseStorage = supabaseStorageEnabled ? createSupabaseStorageApi() : null;
 const supabaseTokenResolver = (req) => getSupabaseAccessToken(req);
 const supabaseIdentity = createSupabaseIdentityMiddleware({
   queryable: pool,
@@ -75,6 +78,7 @@ if (config.supabaseAuthEnabled) {
   app.use("/api", createLiveApiRouter({
     queryable: pool,
     authApi: supabaseAuth,
+    storageApi: supabaseStorage,
     sessionSecret: process.env.SUPABASE_SESSION_SECRET
   }));
 }
