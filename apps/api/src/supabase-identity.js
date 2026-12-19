@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { randomUUID } from "node:crypto";
 
 const uuidSchema = z.string().uuid();
 const emailSchema = z.string().email();
@@ -109,12 +110,13 @@ export async function bootstrapApplicationProfile(client, authUser, displayName)
     );
     if (legacyCollision.rows[0]) throw new LegacyProfileClaimRequiredError();
 
+    const profileId = randomUUID();
     const inserted = await client.query(
-      `INSERT INTO public.users (name,email,auth_user_id)
-       VALUES ($1,$2,$3)
+      `INSERT INTO public.users (id,name,email,auth_user_id)
+       VALUES ($1,$2,$3,$4)
        ON CONFLICT (auth_user_id) DO NOTHING
        RETURNING id,name,email,auth_user_id`,
-      [name, email, authUserId]
+      [profileId, name, email, authUserId]
     );
     if (inserted.rows[0]) {
       await client.query("COMMIT");
