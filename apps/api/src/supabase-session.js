@@ -73,7 +73,7 @@ export function getSupabaseRefreshToken(req, secret = process.env.SUPABASE_SESSI
 
 export function setSupabaseSessionCookie(res, session, secret, { secure = process.env.NODE_ENV === "production" } = {}) {
   const value = sealSupabaseSession(session, secret);
-  const maxAge = Math.max(0, Math.min(60 * 60 * 24 * 30, session.expiresIn || 3600));
+  const maxAge = 60 * 60 * 24 * 30;
   const attributes = [
     `${COOKIE_NAME}=${value}`,
     "Path=/",
