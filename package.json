@@ -11,7 +11,7 @@
     "test": "npm run test -w apps/api",
     "typecheck": "npm run typecheck -w apps/mobile",
     "lint": "npm run lint -w apps/mobile",
-    "build": "npm run build -w apps/web"
+    "build": "npm run build -w apps/web -- --base=./ --outDir=../../dist --emptyOutDir"
   },
   "engines": {
     "node": ">=20.19"
