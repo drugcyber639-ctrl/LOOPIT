@@ -82,6 +82,9 @@ export function createSupabaseAuthApi({
       if (providerCode.includes("invalid_credentials") || providerMessage.includes("invalid login credentials")) {
         throw new SupabaseAuthApiError("INVALID_CREDENTIALS", "Invalid email or password.", 401);
       }
+      if (response.status === 401) {
+        throw new SupabaseAuthApiError("INVALID_SESSION", "Session expired. Sign in again.", 401);
+      }
       const status = response.status === 429 ? 429 : response.status >= 500 ? 503 : 400;
       throw new SupabaseAuthApiError(
         "AUTH_REQUEST_REJECTED",
