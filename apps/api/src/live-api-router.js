@@ -14,6 +14,7 @@ import { listPublishedPosts, listPostComments, createPostComment } from "./live-
 export function createLiveApiRouter({
   queryable,
   authApi,
+  storageApi = null,
   sessionSecret,
   verifyUser,
   secureCookies = process.env.NODE_ENV === "production"
@@ -157,6 +158,23 @@ export function createLiveApiRouter({
   router.get("/me", requireIdentity, (_req, res) => {
     return res.json({ user: _req.user });
   });
+
+  if (storageApi) {
+    router.post("/media/upload-intents", requireIdentity, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+      try {
+        const body = z.object({
+          contentType: z.enum(["video/mp4", "video/webm", "video/quicktime"]),
+          fileSize: z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+        }).parse(req.body);
+        const intent = await storageApi.createVideoUploadIntent({
+          authUserId: req.authUser.authUserId,
+          contentType: body.contentType,
+          fileSize: body.fileSize
+        });
+        return res.status(201).json({ upload: intent });
+      } catch (error) { return next(error); }
+    });
+  }
 
   router.get("/feed", async (_req, res, next) => {
     try {
