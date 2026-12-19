@@ -4,65 +4,172 @@ import "./styles.css";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:4000";
 
-type Post = { id: string; handle: string; display_name: string; media_url: string; caption?: string; like_count: number };
+type Post = {
+  id: string;
+  author_name: string;
+  title: string;
+  caption?: string;
+  media_url?: string | null;
+  created_at: string;
+};
+type Profile = { id: string; name: string; email: string; auth_user_id: string };
+
+type AuthMode = "login" | "register" | "recover";
 
 function App() {
   const [posts, setPosts] = useState<Post[]>([]);
+  const [mode, setMode] = useState<AuthMode>("login");
+  const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [token, setToken] = useState(localStorage.getItem("loopit_web_token") || "");
+  const [profile, setProfile] = useState<Profile | null>(null);
   const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
 
   async function request(path: string, options: RequestInit = {}) {
     const headers = new Headers(options.headers);
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-    headers.set("Content-Type", "application/json");
-    const response = await fetch(`${API_URL}${path}`, { ...options, headers });
-    const data = await response.json();
+    if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    const send = () => fetch(`${API_URL}${path}`, {
+      ...options,
+      headers,
+      credentials: "include"
+    });
+    let response = await send();
+    const publicAuthPaths = [
+      "/api/auth/login", "/api/auth/register", "/api/auth/recover",
+      "/api/auth/refresh", "/api/auth/logout"
+    ];
+    if (response.status === 401 && !publicAuthPaths.includes(path)) {
+      const refreshed = await fetch(`${API_URL}/api/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Loopit-Client": "web" },
+        credentials: "include"
+      });
+      if (refreshed.ok) response = await send();
+    }
+    const text = await response.text();
+    const data = text ? JSON.parse(text) : {};
     if (!response.ok) throw new Error(data.error || "Request failed");
     return data;
   }
 
-  async function load() {
+  async function loadFeed() {
     try { setPosts((await request("/api/feed")).posts); }
-    catch (error) { setStatus(error instanceof Error ? error.message : "Could not load feed"); }
+    catch (error) { setStatus(error instanceof Error ? error.message : "Could not load published posts"); }
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    void loadFeed();
+    void request("/api/me").then((data) => setProfile(data.user)).catch(() => setProfile(null));
+  }, []);
 
-  async function login(event: React.FormEvent) {
+  async function submitAuth(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setStatus("");
     try {
-      const data = await request("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
-      localStorage.setItem("loopit_web_token", data.token);
-      setToken(data.token);
-      setStatus(`Signed in as @${data.user.handle}`);
-    } catch (error) { setStatus(error instanceof Error ? error.message : "Login failed"); }
+      if (mode === "register") {
+        await request("/api/auth/register", {
+          method: "POST",
+          body: JSON.stringify({ displayName, email, password })
+        });
+        setStatus("Account created. Verify your email using the link we sent, then sign in.");
+        setMode("login");
+        setPassword("");
+        return;
+      }
+      if (mode === "recover") {
+        await request("/api/auth/recover", {
+          method: "POST",
+          body: JSON.stringify({ email })
+        });
+        setStatus("If the account exists, password recovery instructions will be sent.");
+        setMode("login");
+        return;
+      }
+
+      await request("/api/auth/login", {
+        method: "POST",
+        headers: { "X-Loopit-Client": "web" },
+        body: JSON.stringify({ email, password })
+      });
+      await request("/api/auth/bootstrap", {
+        method: "POST",
+        headers: { "X-Loopit-Client": "web" },
+        body: JSON.stringify({ displayName: displayName.trim() || "LOOPIT Member" })
+      });
+      const data = await request("/api/me");
+      setProfile(data.user);
+      setStatus(`Signed in as ${data.user.name}`);
+    } catch (error) {
+      setProfile(null);
+      setStatus(error instanceof Error ? error.message : "Authentication failed");
+    } finally {
+      setBusy(false);
+    }
   }
+
+  async function logout() {
+    try {
+      await request("/api/auth/logout", {
+        method: "POST",
+        headers: { "X-Loopit-Client": "web" }
+      });
+    } finally {
+      setProfile(null);
+      setStatus("Signed out");
+    }
+  }
+
+  const submitLabel = mode === "login" ? "Sign in" : mode === "register" ? "Create account" : "Send recovery email";
 
   return (
     <main>
       <nav>
         <strong>LOOPIT</strong>
         <div>Home · Discover · LIVE</div>
-        {token ? <button onClick={() => { localStorage.removeItem("loopit_web_token"); setToken(""); }}>Sign out</button> :
-          <form onSubmit={login} className="login">
+        {profile ? (
+          <div className="login">
+            <span>{profile.name}</span>
+            <button onClick={logout}>Sign out</button>
+          </div>
+        ) : (
+          <form onSubmit={submitAuth} className="login">
+            {mode === "register" ? (
+              <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Display name" required />
+            ) : null}
             <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email" required />
-            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Password" required />
-            <button type="submit">Sign in</button>
-          </form>}
+            {mode !== "recover" ? (
+              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Password" required />
+            ) : null}
+            <button type="submit" disabled={busy}>{busy ? "Please wait…" : submitLabel}</button>
+            <div className="auth-links">
+              <button type="button" onClick={() => setMode("login")}>Sign in</button>
+              <button type="button" onClick={() => setMode("register")}>Register</button>
+              <button type="button" onClick={() => setMode("recover")}>Forgot password</button>
+            </div>
+          </form>
+        )}
       </nav>
       {status ? <p className="status">{status}</p> : null}
       <section className="feed">
-        {posts.length === 0 ? <div className="empty"><h1>Social media, live and in the loop.</h1><p>Sign in and publish to start the shared LOOPIT feed.</p></div> :
-          posts.map((post) => (
-            <article key={post.id}>
-              {post.media_url && <video src={post.media_url.startsWith("/") ? `${API_URL}${post.media_url}` : post.media_url} controls />}
-              <h2>@{post.handle}</h2>
-              {post.caption && <p>{post.caption}</p>}
-              <small>{post.like_count} likes</small>
-            </article>
-          ))}
+        {posts.length === 0 ? (
+          <div className="empty">
+            <h1>Social media, live and in the loop.</h1>
+            <p>No published posts are available yet.</p>
+          </div>
+        ) : posts.map((post) => (
+          <article key={post.id}>
+            {post.media_url ? <video src={post.media_url.startsWith("/") ? `${API_URL}${post.media_url}` : post.media_url} controls /> : null}
+            <h2>{post.author_name}</h2>
+            <h3>{post.title}</h3>
+            {post.caption ? <p>{post.caption}</p> : null}
+            <small>{new Date(post.created_at).toLocaleString()}</small>
+          </article>
+        ))}
       </section>
     </main>
   );
