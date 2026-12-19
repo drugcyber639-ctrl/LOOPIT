@@ -121,11 +121,39 @@ export async function assertLiveSchema(queryable) {
   const missingTables = report.missingTables.filter((table) => table.startsWith("public."));
   const missingColumns = report.missingColumns.filter(({ schema }) => schema === "public");
   const missingConstraints = report.missingConstraints;
-  if (missingTables.length || missingColumns.length || missingConstraints.length) {
+  const accessResult = await queryable.query(
+    `SELECT c.relname AS table_name,c.relrowsecurity,r.rolbypassrls,
+            has_schema_privilege(current_user,'public','USAGE') AS schema_usage,
+            has_table_privilege(current_user,c.oid,'SELECT') AS can_select,
+            has_table_privilege(current_user,c.oid,'INSERT') AS can_insert
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid=c.relnamespace
+     JOIN pg_roles r ON r.rolname=current_user
+     WHERE n.nspname='public' AND c.relname = ANY($1::text[])`,
+    [["users", "posts", "comments"]]
+  );
+  const missingAccess = [];
+  for (const table of ["users", "posts", "comments"]) {
+    const access = accessResult.rows.find((row) => row.table_name === table);
+    if (!access) {
+      missingAccess.push(`missing database access metadata for public.${table}`);
+      continue;
+    }
+    if (!access.schema_usage) missingAccess.push("missing USAGE on public schema");
+    if (!access.can_select) missingAccess.push(`missing SELECT on public.${table}`);
+    if (["users", "comments"].includes(table) && !access.can_insert) {
+      missingAccess.push(`missing INSERT on public.${table}`);
+    }
+    if (access.relrowsecurity && !access.rolbypassrls) {
+      missingAccess.push(`RLS is enabled on public.${table}; this API mode requires a separately reviewed server database role or policies`);
+    }
+  }
+  if (missingTables.length || missingColumns.length || missingConstraints.length || missingAccess.length) {
     const details = [
       ...missingTables.map((table) => `missing table ${table}`),
       ...missingColumns.map(({ schema, table, column }) => `missing column ${schema}.${table}.${column}`),
-      ...missingConstraints.map(({ type, key }) => `missing ${type} constraint ${key}`)
+      ...missingConstraints.map(({ type, key }) => `missing ${type} constraint ${key}`),
+      ...missingAccess
     ];
     throw new Error(`Live Supabase API schema is incompatible: ${details.join("; ")}`);
   }
