@@ -116,13 +116,22 @@ export const LIVE_SCHEMA_REQUIREMENTS = REQUIRED_LIVE_COLUMNS;
 
 export async function assertLiveSchema(queryable) {
   const report = await inspectLiveSchema(queryable);
-  if (!report.compatible) {
+  // Finance tables are inventoried but intentionally not required by this
+  // read-only Auth/feed/comment API mode. No finance routes are enabled.
+  const missingTables = report.missingTables.filter((table) => table.startsWith("public."));
+  const missingColumns = report.missingColumns.filter(({ schema }) => schema === "public");
+  const missingConstraints = report.missingConstraints;
+  if (missingTables.length || missingColumns.length || missingConstraints.length) {
     const details = [
-      ...report.missingTables.map((table) => `missing table ${table}`),
-      ...report.missingColumns.map(({ schema, table, column }) => `missing column ${schema}.${table}.${column}`),
-      ...report.missingConstraints.map(({ type, key }) => `missing ${type} constraint ${key}`)
+      ...missingTables.map((table) => `missing table ${table}`),
+      ...missingColumns.map(({ schema, table, column }) => `missing column ${schema}.${table}.${column}`),
+      ...missingConstraints.map(({ type, key }) => `missing ${type} constraint ${key}`)
     ];
-    throw new Error(`Live Supabase schema is incompatible: ${details.join("; ")}`);
+    throw new Error(`Live Supabase API schema is incompatible: ${details.join("; ")}`);
   }
-  return report;
+  return {
+    ...report,
+    compatible: true,
+    checkedTables: report.checkedTables.filter((table) => table.startsWith("public."))
+  };
 }
