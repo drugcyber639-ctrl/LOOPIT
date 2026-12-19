@@ -77,7 +77,9 @@ jobs:
           const fs = require('node:fs');
           const raw = fs.readFileSync(process.env.RUNNER_TEMP + '/npm-audit-fix-preview.json', 'utf8').trim();
           try {
-            const report = JSON.parse(raw);
+            const jsonStart = raw.indexOf('{');
+            if (jsonStart < 0) throw new Error('npm did not emit a JSON report');
+            const report = JSON.parse(raw.slice(jsonStart));
             console.log('AUDIT_FIX_PREVIEW', JSON.stringify({
               added: report.added, removed: report.removed, changed: report.changed,
               remaining: report.audit?.metadata?.vulnerabilities ?? report.metadata?.vulnerabilities ?? null
