@@ -14,6 +14,7 @@ import { acceptsUploadMime, inspectMediaFile, rateLimit } from "./security.js";
 import { verifyStripeSignature } from "./payments.js";
 import { assertApplicationSchema } from "./schema-guard.js";
 import { assertLiveSchema } from "./live-schema-contract.js";
+import { createLiveApiRouter } from "./live-api-router.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
 import {
   createSupabaseIdentityMiddleware, verifySupabaseAccessToken,
@@ -71,6 +72,11 @@ if (config.supabaseAuthEnabled) {
     if (!allowed) return res.status(404).json({ error: "This API capability is not enabled for the verified live schema." });
     return next();
   });
+  app.use("/api", createLiveApiRouter({
+    queryable: pool,
+    authApi: supabaseAuth,
+    sessionSecret: process.env.SUPABASE_SESSION_SECRET
+  }));
 }
 
 if (!config.supabaseAuthEnabled) {
