@@ -8,6 +8,7 @@ export default function Layout() {
       <Stack screenOptions={{ headerStyle: { backgroundColor: "#09090b" }, headerTintColor: "#fff", contentStyle: { backgroundColor: "#09090b" } }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="auth" options={{ presentation: "modal", title: "Account" }} />
+        <Stack.Screen name="auth/callback" options={{ title: "Email verified" }} />
         <Stack.Screen name="profile" options={{ title: "Profile" }} />
         <Stack.Screen name="inbox" options={{ title: "Inbox" }} />
         <Stack.Screen name="live/[id]" options={{ title: "LIVE" }} />
