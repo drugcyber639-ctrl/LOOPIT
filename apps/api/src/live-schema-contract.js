@@ -89,8 +89,12 @@ export async function inspectLiveSchema(queryable) {
     .map((row) => `${row.table_schema}.${row.table_name}(${row.column_name})->${row.foreign_schema}.${row.foreign_table}(${row.foreign_column})`));
 
   const requiredUniqueKeys = [
+    "public.users(id)",
     "public.users(email)",
-    "public.users(auth_user_id)"
+    "public.users(auth_user_id)",
+    "public.posts(id)",
+    "public.posts(slug)",
+    "public.comments(id)"
   ];
   const requiredForeignKeys = [
     "public.users(auth_user_id)->auth.users(id)",
