@@ -155,6 +155,29 @@ test("password recovery completion verifies the recovery token and updates the A
   assert.equal(JSON.parse(calls[1].options.body).password, "new-very-strong-password");
 });
 
+test("logout refreshes an expired access token before revoking the session", async () => {
+  const calls = [];
+  const auth = createSupabaseAuthApi({
+    supabaseUrl: baseUrl, publishableKey,
+    fetchImpl: async (url, options) => {
+      calls.push({ url: String(url), options });
+      if (String(url).endsWith("/auth/v1/logout") && options.headers.Authorization === `Bearer ${accessToken}`) {
+        return response({ code: "session_not_found" }, 401);
+      }
+      if (String(url).includes("grant_type=refresh_token")) {
+        return response({ access_token: "fresh-access-token-after-refresh", refresh_token: "fresh-refresh-token-after-refresh", expires_in: 3600 });
+      }
+      if (String(url).endsWith("/auth/v1/user")) return response(user);
+      if (String(url).endsWith("/auth/v1/logout")) return response({});
+      return response({}, 404);
+    }
+  });
+  await auth.signOut(accessToken, refreshToken);
+  const logoutCalls = calls.filter((call) => call.url.endsWith("/auth/v1/logout"));
+  assert.equal(logoutCalls.length, 2);
+  assert.equal(logoutCalls[1].options.headers.Authorization, "Bearer fresh-access-token-after-refresh");
+});
+
 test("recovery requests are sent to Supabase without revealing account existence", async () => {
   let call;
   const auth = createSupabaseAuthApi({
