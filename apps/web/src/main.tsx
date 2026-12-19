@@ -13,11 +13,14 @@ type Post = {
   created_at: string;
 };
 type Profile = { id: string; name: string; email: string; auth_user_id: string };
+type Comment = { id: string; body: string; author_name: string; created_at: string };
 
 type AuthMode = "login" | "register" | "recover" | "reset";
 
 function App() {
   const [posts, setPosts] = useState<Post[]>([]);
+  const [commentsByPost, setCommentsByPost] = useState<Record<string, Comment[]>>({});
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const [mode, setMode] = useState<AuthMode>("login");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
@@ -57,8 +60,40 @@ function App() {
   }
 
   async function loadFeed() {
-    try { setPosts((await request("/api/feed")).posts); }
-    catch (error) { setStatus(error instanceof Error ? error.message : "Could not load published posts"); }
+    try {
+      const feed = await request("/api/feed");
+      setPosts(feed.posts);
+      const entries = await Promise.all(feed.posts.map(async (post: Post) => {
+        try {
+          const result = await request(`/api/posts/${post.id}/comments`);
+          return [post.id, result.comments] as const;
+        } catch {
+          return [post.id, []] as const;
+        }
+      }));
+      setCommentsByPost(Object.fromEntries(entries));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not load published posts");
+    }
+  }
+
+  async function submitComment(postId: string, event: React.FormEvent) {
+    event.preventDefault();
+    const body = (commentDrafts[postId] || "").trim();
+    if (!body) return;
+    try {
+      const result = await request(`/api/posts/${postId}/comments`, {
+        method: "POST",
+        body: JSON.stringify({ body })
+      });
+      setCommentsByPost((current) => ({
+        ...current,
+        [postId]: [...(current[postId] || []), result.comment]
+      }));
+      setCommentDrafts((current) => ({ ...current, [postId]: "" }));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Comment could not be posted");
+    }
   }
 
   useEffect(() => {
@@ -194,6 +229,18 @@ function App() {
             <h3>{post.title}</h3>
             {post.caption ? <p>{post.caption}</p> : null}
             <small>{new Date(post.created_at).toLocaleString()}</small>
+            <section className="comments">
+              <strong>Comments</strong>
+              {(commentsByPost[post.id] || []).map((comment) => (
+                <p key={comment.id}><b>{comment.author_name}</b> {comment.body}</p>
+              ))}
+              {profile ? (
+                <form onSubmit={(event) => submitComment(post.id, event)}>
+                  <input value={commentDrafts[post.id] || ""} onChange={(event) => setCommentDrafts((current) => ({ ...current, [post.id]: event.target.value }))} placeholder="Write a comment" maxLength={2000} />
+                  <button type="submit">Comment</button>
+                </form>
+              ) : <small>Sign in to comment.</small>}
+            </section>
           </article>
         ))}
       </section>
