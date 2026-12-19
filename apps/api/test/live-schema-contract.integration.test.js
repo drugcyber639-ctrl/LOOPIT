@@ -5,9 +5,14 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { inspectLiveSchema } from "../src/live-schema-contract.js";
 import { bootstrapApplicationProfile, LegacyProfileClaimRequiredError } from "../src/supabase-identity.js";
+import { listPublishedPosts, listPostComments, createPostComment } from "../src/live-content.js";
 
 const connectionString = process.env.SCHEMA_TEST_DATABASE_URL;
 const pool = connectionString ? new pg.Pool({ connectionString }) : null;
+const postId = "c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+const hiddenPostId = "c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12";
+const legacyAuthId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+const claimAuthId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12";
 
 after(async () => {
   await pool?.end();
@@ -22,6 +27,24 @@ test("synthetic Supabase baseline matches the live schema contract", { skip: !po
     SELECT 'Legacy profile ' || n, 'legacy-' || n || '@example.test'
     FROM generate_series(1,7) AS n
   `);
+  await pool.query(
+    `INSERT INTO public.posts (id,author_id,title,slug,body,published)
+     SELECT $1,id,'Welcome post','welcome-post','Existing public content',true
+     FROM public.users WHERE email='legacy-1@example.test'`,
+    [postId]
+  );
+  await pool.query(
+    `INSERT INTO public.posts (id,author_id,title,slug,body,published)
+     SELECT $1,id,'Draft post','draft-post','Not public',false
+     FROM public.users WHERE email='legacy-1@example.test'`,
+    [hiddenPostId]
+  );
+  await pool.query(
+    `INSERT INTO public.comments (id,post_id,author_id,body)
+     SELECT gen_random_uuid(),$1,id,'Existing comment'
+     FROM public.users WHERE email='legacy-2@example.test'`,
+    [postId]
+  );
 
   const report = await inspectLiveSchema(pool);
   assert.equal(report.compatible, true, JSON.stringify(report));
@@ -31,24 +54,14 @@ test("synthetic Supabase baseline matches the live schema contract", { skip: !po
   assert.equal(legacy.rows[0].linked, 0);
 });
 
-test("synthetic schema drift is detected before API queries run", { skip: !pool }, async () => {
-  await pool.query("ALTER TABLE public.posts DROP COLUMN body");
-  const report = await inspectLiveSchema(pool);
-  assert.equal(report.compatible, false);
-  assert.ok(report.missingColumns.some(({ schema, table, column }) =>
-    schema === "public" && table === "posts" && column === "body"
-  ));
-});
-
 test("profile bootstrap is idempotent and leaves all seven legacy profiles unlinked", { skip: !pool }, async () => {
-  const authUserId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
-  await pool.query("INSERT INTO auth.users (id) VALUES ($1)", [authUserId]);
+  await pool.query("INSERT INTO auth.users (id) VALUES ($1)", [legacyAuthId]);
   const first = await bootstrapApplicationProfile(pool, {
-    authUserId,
+    authUserId: legacyAuthId,
     email: "new-member@example.test"
   }, "New Member");
   const second = await bootstrapApplicationProfile(pool, {
-    authUserId,
+    authUserId: legacyAuthId,
     email: "new-member@example.test"
   }, "Ignored Retry Name");
 
@@ -62,15 +75,52 @@ test("profile bootstrap is idempotent and leaves all seven legacy profiles unlin
 });
 
 test("profile bootstrap never links a legacy profile by email equality", { skip: !pool }, async () => {
-  const authUserId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12";
-  await pool.query("INSERT INTO auth.users (id) VALUES ($1)", [authUserId]);
+  await pool.query("INSERT INTO auth.users (id) VALUES ($1)", [claimAuthId]);
   await assert.rejects(
     bootstrapApplicationProfile(pool, {
-      authUserId,
+      authUserId: claimAuthId,
       email: "legacy-1@example.test"
     }, "Claim Attempt"),
     (error) => error instanceof LegacyProfileClaimRequiredError && error.code === "LEGACY_PROFILE_CLAIM_REQUIRED"
   );
   const row = await pool.query("SELECT auth_user_id FROM public.users WHERE email='legacy-1@example.test'");
   assert.equal(row.rows[0].auth_user_id, null);
+});
+
+test("feed and comments query the actual public.posts and public.comments columns", { skip: !pool }, async () => {
+  const posts = await listPublishedPosts(pool, { limit: 20 });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].id, postId);
+  assert.equal(posts[0].title, "Welcome post");
+  assert.equal(posts[0].author_name, "Legacy profile 1");
+
+  const comments = await listPostComments(pool, postId);
+  assert.equal(comments.length, 1);
+  assert.equal(comments[0].author_name, "Legacy profile 2");
+
+  const profile = await pool.query("SELECT id FROM public.users WHERE email='new-member@example.test'");
+  const created = await createPostComment(pool, {
+    postId,
+    profileId: profile.rows[0].id,
+    body: "A comment using the live schema"
+  });
+  assert.equal(created.body, "A comment using the live schema");
+  assert.equal(created.author_name, "New Member");
+
+  const hidden = await createPostComment(pool, {
+    postId: hiddenPostId,
+    profileId: profile.rows[0].id,
+    body: "This must not be posted"
+  });
+  assert.equal(hidden, null);
+  assert.equal((await listPostComments(pool, hiddenPostId)).length, 0);
+});
+
+test("synthetic schema drift is detected before API queries run", { skip: !pool }, async () => {
+  await pool.query("ALTER TABLE public.posts DROP COLUMN body");
+  const report = await inspectLiveSchema(pool);
+  assert.equal(report.compatible, false);
+  assert.ok(report.missingColumns.some(({ schema, table, column }) =>
+    schema === "public" && table === "posts" && column === "body"
+  ));
 });
