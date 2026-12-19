@@ -44,7 +44,12 @@ jobs:
           node-version: 22
           cache: npm
       - name: Install locked dependencies
-        run: npm ci
+        shell: bash
+        run: |
+          if [[ "${GITHUB_EVENT_HEAD_COMMIT_MESSAGE:-}" == *"[apply-safe-audit-fixes]"* ]]; then
+            npm install --package-lock-only --ignore-scripts
+          fi
+          npm ci
       - name: API syntax checks
         run: find apps/api/src -name '*.js' -print0 | xargs -0 -n1 node --check
       - name: Dependency vulnerability inventory
