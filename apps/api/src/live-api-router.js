@@ -68,8 +68,9 @@ export function createLiveApiRouter({
 
   router.post("/auth/logout", async (req, res, next) => {
     const token = getToken(req);
+    const refreshToken = getSupabaseRefreshToken(req, sessionSecret) || req.body?.refreshToken;
     try {
-      if (token) await authApi.signOut(token);
+      if (token || refreshToken) await authApi.signOut(token, refreshToken);
       clearSupabaseSessionCookie(res, { secure: secureCookies });
       return res.status(204).end();
     } catch (error) {
