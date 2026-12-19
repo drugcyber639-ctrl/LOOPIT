@@ -1,8 +1,9 @@
 # LOOPIT Phase C — Supabase Auth and first live-schema journey
 
 **Branch:** `phase2/security-supabase-foundation`  
-**Implementation baseline:** `c79909d92d3a76256a839e2ef6ac471dca9eb9c3` (CI success)  
-**Subsequent web refresh hardening:** `a5129a816591b33ab2bdb59b4a18e472fd382e42`
+**Current tested head:** `dc08afec88bbe7be21f753342b99053e0539d0f1`  
+**Latest CI run:** `50506527704` (success)  
+**Session hardening:** `a5129a816591b33ab2bdb59b4a18e472fd382e42` serializes web refreshes; `316cb2b9456ae404d2b7f6daafe291a2fb059e94` through `763a0eb2a6a6a25fc1c6570192a7c9df7d595978` adds refresh-token fallback for logout when access tokens expire.
 
 ## Server architecture
 
@@ -88,4 +89,4 @@ The synthetic PostgreSQL integration suite covers:
 - API startup remaining independent of finance-schema access when finance routes are disabled.
 - Schema drift detection.
 
-The CI run at implementation baseline `c79909d92d3a76256a839e2ef6ac471dca9eb9c3` completed successfully: API **32/32 passed**, mobile TypeScript passed, mobile lint passed, web production build passed. Subsequent commits require their own CI confirmation before being described as verified.
+GitHub Actions run `50506527704` completed successfully on current head `dc08afec88bbe7be21f753342b99053e0539d0f1`: API **33/33 passed, 0 failed, 0 skipped**; mobile TypeScript passed; mobile lint passed; web production build passed; dependency audit remained at **20 findings (2 high, 18 moderate)**.
