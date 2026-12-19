@@ -69,6 +69,18 @@ jobs:
             }));
           }
           NODE
+      - name: Non-breaking npm audit remediation preview
+        shell: bash
+        run: |
+          npm audit fix --dry-run --json > "$RUNNER_TEMP/npm-audit-fix-preview.json" || true
+          node --input-type=commonjs <<'NODE'
+          const fs = require('node:fs');
+          const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/npm-audit-fix-preview.json', 'utf8'));
+          console.log('AUDIT_FIX_PREVIEW', JSON.stringify({
+            added: report.added, removed: report.removed, changed: report.changed,
+            remaining: report.audit?.metadata?.vulnerabilities ?? report.metadata?.vulnerabilities ?? null
+          }));
+          NODE
       - name: API unit tests
         run: npm test
       - name: Mobile TypeScript check
