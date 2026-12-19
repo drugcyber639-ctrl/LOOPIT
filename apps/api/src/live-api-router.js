@@ -136,7 +136,9 @@ export function createLiveApiRouter({
         [req.authUser.authUserId]
       );
       if (existing.rows[0]) return res.json({ profile: existing.rows[0], created: false });
-      const displayName = z.string().trim().min(1).max(80).parse(req.body?.displayName);
+      const suppliedName = z.string().trim().min(1).max(80).safeParse(req.body?.displayName);
+      const displayName = suppliedName.success ? suppliedName.data : req.authUser.displayName;
+      if (!displayName) return res.status(400).json({ error: "A display name is required to create your profile." });
       const client = await queryable.connect();
       try {
         const result = await bootstrapApplicationProfile(client, req.authUser, displayName);
