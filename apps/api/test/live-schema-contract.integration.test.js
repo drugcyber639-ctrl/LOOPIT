@@ -13,6 +13,7 @@ const postId = "c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
 const hiddenPostId = "c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12";
 const legacyAuthId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
 const claimAuthId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12";
+const concurrentAuthId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13";
 
 after(async () => {
   await pool?.end();
@@ -79,7 +80,7 @@ test("profile bootstrap never links a legacy profile by email equality", { skip:
   await assert.rejects(
     bootstrapApplicationProfile(pool, {
       authUserId: claimAuthId,
-      email: "legacy-1@example.test"
+      email: "LEGACY-1@EXAMPLE.TEST"
     }, "Claim Attempt"),
     (error) => error instanceof LegacyProfileClaimRequiredError && error.code === "LEGACY_PROFILE_CLAIM_REQUIRED"
   );
@@ -114,6 +115,20 @@ test("feed and comments query the actual public.posts and public.comments column
   });
   assert.equal(hidden, null);
   assert.equal((await listPostComments(pool, hiddenPostId)).length, 0);
+});
+
+test("concurrent profile bootstrap retries converge on one profile", { skip: !pool }, async () => {
+  await pool.query("INSERT INTO auth.users (id) VALUES ($1)", [concurrentAuthId]);
+  const results = await Promise.all(Array.from({ length: 5 }, () =>
+    bootstrapApplicationProfile(pool, {
+      authUserId: concurrentAuthId,
+      email: "concurrent-member@example.test"
+    }, "Concurrent Member")
+  ));
+  assert.equal(new Set(results.map(({ profile }) => profile.id)).size, 1);
+  assert.equal(results.filter(({ created }) => created).length, 1);
+  const count = await pool.query("SELECT COUNT(*)::int AS count FROM public.users WHERE auth_user_id=$1", [concurrentAuthId]);
+  assert.equal(count.rows[0].count, 1);
 });
 
 test("synthetic schema drift is detected before API queries run", { skip: !pool }, async () => {
