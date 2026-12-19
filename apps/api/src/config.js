@@ -29,6 +29,9 @@ export function validateConfig() {
     if (!process.env.SUPABASE_URL || !process.env.SUPABASE_PUBLISHABLE_KEY) {
       throw new Error("SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are required when Supabase Auth is enabled");
     }
+    if (process.env.SUPABASE_EMAIL_CONFIRMATION_REQUIRED !== "true") {
+      throw new Error("Set SUPABASE_EMAIL_CONFIRMATION_REQUIRED=true only after confirming the Supabase Auth Confirm Email setting is enabled");
+    }
     const sessionSecret = process.env.SUPABASE_SESSION_SECRET;
     if (!sessionSecret || sessionSecret.length < 32 || /replace-with|change-me|example/i.test(sessionSecret)) {
       throw new Error("SUPABASE_SESSION_SECRET must be a non-placeholder value of at least 32 characters");
