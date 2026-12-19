@@ -45,6 +45,10 @@ const supabaseBootstrapIdentity = createSupabaseIdentityMiddleware({
   allowUnlinkedProfile: true,
   getToken: supabaseTokenResolver
 });
+const requireLiveSupabaseIdentity = (req, res, next) =>
+  config.supabaseAuthEnabled ? supabaseIdentity(req, res, next) : next();
+const requireLiveSupabaseBootstrapIdentity = (req, res, next) =>
+  config.supabaseAuthEnabled ? supabaseBootstrapIdentity(req, res, next) : next();
 
 app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(cors({ origin: corsOrigin, credentials: true }));
@@ -312,7 +316,7 @@ app.post("/api/auth/refresh", async (req, res, next) => {
   }
 });
 
-app.post("/api/auth/bootstrap", supabaseBootstrapIdentity, async (req, res, next) => {
+app.post("/api/auth/bootstrap", requireLiveSupabaseBootstrapIdentity, async (req, res, next) => {
   try {
     if (!config.supabaseAuthEnabled) return res.status(404).json({ error: "Not found" });
     const existing = await pool.query(
@@ -334,7 +338,7 @@ app.post("/api/auth/bootstrap", supabaseBootstrapIdentity, async (req, res, next
   }
 });
 
-app.get("/api/me", supabaseIdentity, (req, res) => {
+app.get("/api/me", requireLiveSupabaseIdentity, (req, res) => {
   if (!config.supabaseAuthEnabled) return res.status(404).json({ error: "Not found" });
   return res.json({ user: req.user });
 });
@@ -362,7 +366,7 @@ app.get("/api/posts/:id/comments", async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-app.post("/api/posts/:id/comments", supabaseIdentity, rateLimit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
+app.post("/api/posts/:id/comments", requireLiveSupabaseIdentity, rateLimit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
   if (!config.supabaseAuthEnabled) return next();
   try {
     const body = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
