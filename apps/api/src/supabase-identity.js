@@ -135,3 +135,46 @@ export async function bootstrapApplicationProfile(client, authUser, displayName)
     throw error;
   }
 }
+
+/**
+ * Express middleware for the verified Supabase identity. Profile IDs are
+ * resolved only through auth_user_id; the Auth UUID is never used as a
+ * public.users primary key.
+ */
+export function createSupabaseIdentityMiddleware({
+  queryable,
+  allowUnlinkedProfile = false,
+  verifyUser = verifySupabaseAccessToken
+}) {
+  return async function supabaseIdentityMiddleware(req, res, next) {
+    const authorization = req.headers.authorization;
+    if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+
+    try {
+      const identity = await verifyUser(authorization.slice(7));
+      req.authUser = identity;
+      if (allowUnlinkedProfile) return next();
+
+      const result = await queryable.query(
+        "SELECT id,name,email,auth_user_id FROM public.users WHERE auth_user_id=$1",
+        [identity.authUserId]
+      );
+      if (!result.rows[0]) {
+        return res.status(409).json({ error: "Profile setup or ownership review is required." });
+      }
+      req.user = {
+        ...result.rows[0],
+        sub: result.rows[0].id,
+        authUserId: identity.authUserId
+      };
+      return next();
+    } catch (error) {
+      if (error instanceof SupabaseIdentityError) {
+        return res.status(error.status).json({ error: error.message, code: error.code });
+      }
+      return next(error);
+    }
+  };
+}
