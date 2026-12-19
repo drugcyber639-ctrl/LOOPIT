@@ -25,6 +25,7 @@ export default function AuthScreen() {
         await setPendingDisplayName(displayName);
         await api("/api/auth/register", {
           method: "POST",
+          headers: { "X-Loopit-Client": "mobile" },
           body: JSON.stringify({ displayName, email, password })
         });
         Alert.alert("Check your email", "We sent a verification link. Verify your email before signing in.");
@@ -34,7 +35,8 @@ export default function AuthScreen() {
       }
 
       if (mode === "recover") {
-        await api("/api/auth/recover", { method: "POST", body: JSON.stringify({ email }) });
+        await api("/api/auth/recover", { method: "POST", headers: { "X-Loopit-Client": "mobile" },
+          body: JSON.stringify({ email }) });
         Alert.alert("Check your email", "If an account exists for that address, password recovery instructions will be sent.");
         setMode("login");
         return;
@@ -42,6 +44,7 @@ export default function AuthScreen() {
 
       const data = await api("/api/auth/login", {
         method: "POST",
+        headers: { "X-Loopit-Client": "mobile" },
         body: JSON.stringify({ email, password })
       });
       if (!data.accessToken || !data.refreshToken) throw new Error("Authentication did not return a valid session.");
