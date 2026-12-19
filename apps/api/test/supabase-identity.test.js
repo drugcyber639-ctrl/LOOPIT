@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { verifySupabaseAccessToken, SupabaseIdentityError } from "../src/supabase-identity.js";
+import { verifySupabaseAccessToken, SupabaseIdentityError, createSupabaseIdentityMiddleware } from "../src/supabase-identity.js";
 
 const verifiedUser = {
   id: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
@@ -58,4 +58,40 @@ test("invalid and unavailable Auth responses fail closed", async () => {
     verifySupabaseAccessToken("a".repeat(32), { supabaseUrl: "", publishableKey: "" }),
     (error) => error.code === "AUTH_NOT_CONFIGURED" && error.status === 503
   );
+});
+
+test("identity middleware maps Auth UUID only through auth_user_id", async () => {
+  let queried;
+  const middleware = createSupabaseIdentityMiddleware({
+    queryable: {
+      query: async (sql, values) => {
+        queried = { sql, values };
+        return { rows: [{ id: "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", name: "Member", email: "verified@example.test", auth_user_id: verifiedUser.id }] };
+      }
+    },
+    verifyUser: async () => ({ authUserId: verifiedUser.id, email: verifiedUser.email })
+  });
+  const req = { headers: { authorization: "Bearer verified-session-token" } };
+  let nextCalled = false;
+  const res = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+  await middleware(req, res, () => { nextCalled = true; });
+
+  assert.equal(nextCalled, true);
+  assert.equal(queried.values[0], verifiedUser.id);
+  assert.equal(req.user.sub, "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11");
+  assert.notEqual(req.user.sub, req.authUser.authUserId);
+});
+
+test("unlinked profiles are not silently mapped to the Auth UUID", async () => {
+  const middleware = createSupabaseIdentityMiddleware({
+    queryable: { query: async () => ({ rows: [] }) },
+    verifyUser: async () => ({ authUserId: verifiedUser.id, email: verifiedUser.email })
+  });
+  const req = { headers: { authorization: "Bearer verified-session-token" } };
+  const res = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+  let nextCalled = false;
+  await middleware(req, res, () => { nextCalled = true; });
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 409);
+  assert.equal(req.user, undefined);
 });
