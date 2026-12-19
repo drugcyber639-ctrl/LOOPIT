@@ -1,25 +1,114 @@
 import fs from "node:fs";
 import path from "node:path";
-import pg from "pg";
-import dotenv from "dotenv";
-
-dotenv.config({ path: path.resolve(process.cwd(), "../../.env") });
-dotenv.config();
-
-const { Pool } = pg;
+import { createHash } from "node:crypto";
+import { pool } from "./db.js";
 
 if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL is required");
 }
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const migrationPath = path.resolve(process.cwd(), "migrations");
-const files = fs.readdirSync(migrationPath).filter((file) => file.endsWith(".sql")).sort();
-
-for (const file of files) {
-  const sql = fs.readFileSync(path.join(migrationPath, file), "utf8");
-  await pool.query(sql);
-  console.log(`Applied ${file}`);
+const databaseHost = new URL(process.env.DATABASE_URL).hostname.toLowerCase();
+const isSupabaseHost = databaseHost.endsWith(".supabase.co") || databaseHost.endsWith(".supabase.com");
+if (isSupabaseHost && process.env.ALLOW_REMOTE_MIGRATIONS !== "true") {
+  throw new Error(
+    "Refusing to run migrations against Supabase. Review the remote schema and backup first, then set ALLOW_REMOTE_MIGRATIONS=true only after explicit approval."
+  );
 }
 
-await pool.end();
+const migrationPath = path.resolve(process.cwd(), "migrations");
+const files = fs.readdirSync(migrationPath).filter((file) => file.endsWith(".sql")).sort();
+const migrations = files.map((file) => {
+  const sql = fs.readFileSync(path.join(migrationPath, file), "utf8");
+  const checksum = createHash("sha256").update(sql).digest("hex");
+  return { file, sql, checksum };
+});
+
+let client;
+let lockAcquired = false;
+try {
+  client = await pool.connect();
+  await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", ["loopit:migrations"]);
+  lockAcquired = true;
+
+  const trackedTable = await client.query("SELECT to_regclass('public.loopit_schema_migrations') IS NOT NULL AS tracking_table_exists");
+  const migrationTables = [...new Set(migrations.flatMap(({ sql }) => {
+    const names = [];
+    for (const match of sql.matchAll(/^\s*(?:CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS|ALTER\s+TABLE)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gim)) {
+      names.push(match[1]);
+    }
+    return names;
+  }))];
+
+  const historyCount = trackedTable.rows[0].tracking_table_exists
+    ? await client.query("SELECT COUNT(*)::int AS count FROM public.loopit_schema_migrations")
+    : { rows: [{ count: 0 }] };
+  if (historyCount.rows[0].count === 0) {
+    const existing = await client.query(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name=ANY($1::text[])
+       ORDER BY table_name`,
+      [migrationTables]
+    );
+    if (existing.rows.length > 0) {
+      throw new Error(
+        `Existing LOOPIT tables have no migration history (${existing.rows.map((row) => row.table_name).join(", ")}). Refusing to adopt or alter them automatically; establish a reviewed baseline first.`
+      );
+    }
+  }
+
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS public.loopit_schema_migrations (
+      filename TEXT PRIMARY KEY,
+      checksum TEXT NOT NULL,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await client.query("ALTER TABLE public.loopit_schema_migrations ENABLE ROW LEVEL SECURITY");
+  await client.query("REVOKE ALL ON TABLE public.loopit_schema_migrations FROM PUBLIC");
+  await client.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON TABLE public.loopit_schema_migrations FROM anon;
+      END IF;
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        REVOKE ALL ON TABLE public.loopit_schema_migrations FROM authenticated;
+      END IF;
+    END;
+    $$;
+  `);
+
+  for (const migration of migrations) {
+    const recorded = await client.query(
+      "SELECT checksum FROM public.loopit_schema_migrations WHERE filename=$1",
+      [migration.file]
+    );
+    if (recorded.rows[0]) {
+      if (recorded.rows[0].checksum !== migration.checksum) {
+        throw new Error(`Applied migration ${migration.file} has changed. Create a new forward-only migration instead of editing it.`);
+      }
+      console.log(`Skipped ${migration.file} (already applied)`);
+      continue;
+    }
+
+    await client.query("BEGIN");
+    try {
+      await client.query(migration.sql);
+      await client.query(
+        "INSERT INTO public.loopit_schema_migrations (filename,checksum) VALUES ($1,$2)",
+        [migration.file, migration.checksum]
+      );
+      await client.query("COMMIT");
+      console.log(`Applied ${migration.file}`);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw new Error(`Migration ${migration.file} failed; its transaction was rolled back.`, { cause: error });
+    }
+  }
+} finally {
+  if (client && lockAcquired) {
+    await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", ["loopit:migrations"]).catch(() => {});
+  }
+  client?.release();
+  await pool.end();
+}
