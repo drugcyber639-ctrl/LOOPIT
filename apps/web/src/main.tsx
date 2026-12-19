@@ -160,7 +160,7 @@ function App() {
       await request("/api/auth/bootstrap", {
         method: "POST",
         headers: { "X-Loopit-Client": "web" },
-        body: JSON.stringify({ displayName: displayName.trim() || "LOOPIT Member" })
+        body: JSON.stringify(displayName.trim() ? { displayName: displayName.trim() } : {})
       });
       const data = await request("/api/me");
       setProfile(data.user);
