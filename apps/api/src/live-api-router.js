@@ -82,13 +82,23 @@ export function createLiveApiRouter({
     try {
       const body = z.object({ email: z.string().email() }).parse(req.body);
       const redirectTo = req.get("x-loopit-client") === "mobile"
-        ? process.env.SUPABASE_MOBILE_REDIRECT_URL
-        : process.env.SUPABASE_WEB_REDIRECT_URL;
+        ? (process.env.SUPABASE_MOBILE_RECOVERY_REDIRECT_URL || process.env.SUPABASE_MOBILE_REDIRECT_URL)
+        : (process.env.SUPABASE_WEB_RECOVERY_REDIRECT_URL || process.env.SUPABASE_WEB_REDIRECT_URL);
       await authApi.recoverPassword(body.email, redirectTo);
       return res.status(202).json({
         accepted: true,
         message: "If the account exists, password recovery instructions will be sent."
       });
+    } catch (error) { return next(error); }
+  });
+
+  router.post("/auth/password", requireBootstrapIdentity, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+    try {
+      const body = z.object({ password: z.string().min(8).max(128) }).parse(req.body);
+      const token = getToken(req);
+      const result = await authApi.updatePassword(token, body.password);
+      clearSupabaseSessionCookie(res, { secure: secureCookies });
+      return res.json(result);
     } catch (error) { return next(error); }
   });
 
