@@ -39,8 +39,8 @@ export async function createPostComment(queryable, { postId, profileId, body }) 
   const commentBody = z.string().trim().min(1).max(2000).parse(body);
   const result = await queryable.query(
     `WITH inserted AS (
-       INSERT INTO public.comments (post_id,author_id,body)
-       SELECT p.id,$2,$3
+       INSERT INTO public.comments (id,post_id,author_id,body)
+       SELECT gen_random_uuid(),p.id,$2,$3
        FROM public.posts p
        WHERE p.id=$1 AND p.published=true
        RETURNING id,post_id,author_id,body,created_at
