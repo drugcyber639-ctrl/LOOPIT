@@ -115,6 +115,7 @@ function App() {
       const callback = new URLSearchParams(window.location.hash.slice(1));
       if (callback.get("type") === "recovery" && callback.get("access_token")) {
         setRecoveryToken(callback.get("access_token") || "");
+        setProfile(null);
         setMode("reset");
         setStatus("Choose a new password to finish account recovery.");
       } else {
@@ -150,6 +151,7 @@ function App() {
         });
         window.history.replaceState(null, "", window.location.pathname);
         setRecoveryToken("");
+        setProfile(null);
         setPassword("");
         setMode("login");
         setStatus("Password updated. Sign in with your new password.");
@@ -206,7 +208,7 @@ function App() {
       <nav>
         <strong>LOOPIT</strong>
         <div>Home · Discover · LIVE</div>
-        {profile ? (
+        {profile && mode !== "reset" ? (
           <div className="login">
             <span>{profile.name}</span>
             <button onClick={logout}>Sign out</button>
