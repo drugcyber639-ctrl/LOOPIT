@@ -89,8 +89,14 @@ export async function clearSession() {
 
 export async function logout() {
   const token = await readAccessToken();
+  const refreshToken = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
   try {
-    if (token) await api("/api/auth/logout", { method: "POST" });
+    if (token || refreshToken) {
+      await api("/api/auth/logout", {
+        method: "POST",
+        body: JSON.stringify({ refreshToken })
+      });
+    }
   } finally {
     await clearSession();
   }
