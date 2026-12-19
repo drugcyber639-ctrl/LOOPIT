@@ -160,6 +160,21 @@ export function createSupabaseAuthApi({
       };
     },
 
+    async updatePassword(accessToken, password) {
+      const validPassword = passwordSchema.parse(password);
+      const identity = await verifySupabaseAccessToken(accessToken, {
+        supabaseUrl: base.toString(),
+        publishableKey: apiKey,
+        fetchImpl
+      });
+      await request("user", {
+        method: "PUT",
+        token: accessToken,
+        body: { password: validPassword }
+      });
+      return { updated: true, email: identity.email };
+    },
+
     async signOut(accessToken) {
       if (typeof accessToken !== "string" || accessToken.length < 20 || accessToken.length > 8192) return;
       await request("logout", { token: accessToken });
