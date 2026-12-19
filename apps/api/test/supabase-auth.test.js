@@ -37,6 +37,49 @@ test("signup sends confirmation flow without creating an application profile", a
   assert.equal(result.confirmationRequired, true);
 });
 
+test("native callback redirects are accepted only for the registered LOOPIT scheme", async () => {
+  let urlSeen;
+  const auth = createSupabaseAuthApi({
+    supabaseUrl: baseUrl, publishableKey,
+    fetchImpl: async (url) => { urlSeen = String(url); return response({ user: { id: user.id } }); }
+  });
+  await auth.signUp({
+    email: user.email,
+    password: "a-very-strong-password",
+    displayName: "Member",
+    redirectTo: "loopit://auth/callback"
+  });
+  assert.match(urlSeen, /redirect_to=loopit%3A%2F%2Fauth%2Fcallback/);
+  await assert.rejects(
+    auth.signUp({
+      email: user.email,
+      password: "a-very-strong-password",
+      displayName: "Member",
+      redirectTo: "javascript:alert(1)"
+    }),
+    (error) => error.code === "INVALID_REDIRECT"
+  );
+});
+
+test("GoTrue email-not-confirmed and invalid-credential errors are mapped safely", async () => {
+  const unverified = createSupabaseAuthApi({
+    supabaseUrl: baseUrl, publishableKey,
+    fetchImpl: async () => response({ code: "email_not_confirmed" }, 400)
+  });
+  await assert.rejects(
+    unverified.signInWithPassword({ email: user.email, password: "a-very-strong-password" }),
+    (error) => error.code === "EMAIL_NOT_VERIFIED" && error.status === 403
+  );
+  const invalid = createSupabaseAuthApi({
+    supabaseUrl: baseUrl, publishableKey,
+    fetchImpl: async () => response({ code: "invalid_credentials" }, 400)
+  });
+  await assert.rejects(
+    invalid.signInWithPassword({ email: user.email, password: "a-very-strong-password" }),
+    (error) => error.code === "INVALID_CREDENTIALS" && error.status === 401
+  );
+});
+
 test("password login validates the returned access token with Supabase Auth", async () => {
   const calls = [];
   const auth = createSupabaseAuthApi({
