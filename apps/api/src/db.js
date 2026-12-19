@@ -17,6 +17,16 @@ const databaseHost = (() => {
 })();
 const isSupabaseHost = databaseHost.endsWith(".supabase.co") || databaseHost.endsWith(".supabase.com");
 const useTls = isSupabaseHost || process.env.DATABASE_SSL === "true";
+const poolConnectionString = (() => {
+  if (!databaseUrl) return databaseUrl;
+  const url = new URL(databaseUrl);
+  // node-postgres lets connection-string SSL parameters override the `ssl` object.
+  // Remove them so verified TLS settings below cannot be silently downgraded.
+  for (const key of [...url.searchParams.keys()]) {
+    if (key.toLowerCase().startsWith("ssl")) url.searchParams.delete(key);
+  }
+  return url.toString();
+})();
 const poolMax = Number(process.env.DATABASE_POOL_MAX || 10);
 
 if (!Number.isSafeInteger(poolMax) || poolMax < 1 || poolMax > 100) {
@@ -24,7 +34,7 @@ if (!Number.isSafeInteger(poolMax) || poolMax < 1 || poolMax > 100) {
 }
 
 export const pool = new Pool({
-  connectionString: databaseUrl,
+  connectionString: poolConnectionString,
   ssl: useTls ? { rejectUnauthorized: true } : false,
   max: poolMax,
   idleTimeoutMillis: 30_000,
