@@ -13,6 +13,17 @@ import { config, validateConfig } from "./config.js";
 import { acceptsUploadMime, inspectMediaFile, rateLimit } from "./security.js";
 import { verifyStripeSignature } from "./payments.js";
 import { assertApplicationSchema } from "./schema-guard.js";
+import { assertLiveSchema } from "./live-schema-contract.js";
+import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
+import {
+  createSupabaseIdentityMiddleware, verifySupabaseAccessToken,
+  bootstrapApplicationProfile, LegacyProfileClaimRequiredError, SupabaseIdentityError
+} from "./supabase-identity.js";
+import { createSupabaseAuthApi, SupabaseAuthApiError } from "./supabase-auth.js";
+import {
+  getSupabaseAccessToken, getSupabaseRefreshToken,
+  setSupabaseSessionCookie, clearSupabaseSessionCookie
+} from "./supabase-session.js";
 
 validateConfig();
 const app = express();
@@ -22,17 +33,46 @@ const corsOrigin = (origin, callback) => {
   if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
   return callback(new Error("Origin is not allowed"));
 };
-const io = new SocketServer(server, { cors: { origin: corsOrigin } });
+const io = new SocketServer(server, { cors: { origin: corsOrigin, credentials: true } });
+const supabaseAuth = config.supabaseAuthEnabled ? createSupabaseAuthApi() : null;
+const supabaseTokenResolver = (req) => getSupabaseAccessToken(req);
+const supabaseIdentity = createSupabaseIdentityMiddleware({
+  queryable: pool,
+  getToken: supabaseTokenResolver
+});
+const supabaseBootstrapIdentity = createSupabaseIdentityMiddleware({
+  queryable: pool,
+  allowUnlinkedProfile: true,
+  getToken: supabaseTokenResolver
+});
 
 app.use(helmet({ crossOriginResourcePolicy: false }));
-app.use(cors({ origin: corsOrigin }));
+app.use(cors({ origin: corsOrigin, credentials: true }));
 app.use("/api", rateLimit({ windowMs: 60_000, max: 120 }));
 app.use("/api/auth", rateLimit({ windowMs: 60_000, max: 10 }));
 app.use("/api/payments/stripe/webhook", express.raw({ type: "application/json", limit: "1mb" }));
 app.use(express.json({ limit: "2mb" }));
 
-fs.mkdirSync(config.mediaRoot, { recursive: true });
-app.use("/media", express.static(config.mediaRoot));
+if (config.supabaseAuthEnabled) {
+  app.use("/api", (req, res, next) => {
+    const path = req.path;
+    const method = req.method;
+    const allowed =
+      (method === "GET" && ["/health", "/feed", "/me"].includes(path)) ||
+      (method === "POST" && [
+        "/auth/register", "/auth/login", "/auth/logout", "/auth/recover",
+        "/auth/refresh", "/auth/bootstrap"
+      ].includes(path)) ||
+      (/^\/posts\/[0-9a-f-]+\/comments$/i.test(path) && ["GET", "POST"].includes(method));
+    if (!allowed) return res.status(404).json({ error: "This API capability is not enabled for the verified live schema." });
+    return next();
+  });
+}
+
+if (!config.supabaseAuthEnabled) {
+  fs.mkdirSync(config.mediaRoot, { recursive: true });
+  app.use("/media", express.static(config.mediaRoot));
+}
 
 const upload = multer({
   dest: config.mediaRoot,
@@ -140,6 +180,15 @@ app.get("/api/health", (_req, res) => res.json({ ok: true, service: "loopit-api"
 
 app.post("/api/auth/register", async (req, res, next) => {
   try {
+    if (config.supabaseAuthEnabled) {
+      const body = z.object({
+        displayName: z.string().trim().min(1).max(80),
+        email: z.string().email(),
+        password: z.string().min(8).max(128)
+      }).parse(req.body);
+      const result = await supabaseAuth.signUp(body);
+      return res.status(202).json(result);
+    }
     const body = z.object({
       handle: z.string().regex(/^[a-zA-Z0-9_]{3,30}$/),
       displayName: z.string().min(1).max(80),
@@ -184,6 +233,21 @@ app.post("/api/auth/register", async (req, res, next) => {
 
 app.post("/api/auth/login", async (req, res, next) => {
   try {
+    if (config.supabaseAuthEnabled) {
+      const body = z.object({ email: z.string().email(), password: z.string().min(1).max(128) }).parse(req.body);
+      const session = await supabaseAuth.signInWithPassword(body);
+      if (req.get("x-loopit-client") === "web") {
+        setSupabaseSessionCookie(res, session, process.env.SUPABASE_SESSION_SECRET);
+        return res.json({ authenticated: true, user: { email: session.identity.email } });
+      }
+      return res.json({
+        token: session.accessToken,
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+        expiresIn: session.expiresIn,
+        user: { email: session.identity.email, authUserId: session.identity.authUserId }
+      });
+    }
     const body = z.object({ email: z.string().email(), password: z.string() }).parse(req.body);
     const result = await pool.query(
       "SELECT id, handle, display_name, email, avatar_url, bio, verified, role, password_hash FROM users WHERE email=$1",
@@ -196,6 +260,120 @@ app.post("/api/auth/login", async (req, res, next) => {
     delete user.password_hash;
     return res.json({ token: signToken(user), user });
   } catch (error) { next(error); }
+});
+
+app.post("/api/auth/logout", async (req, res, next) => {
+  if (!config.supabaseAuthEnabled) return res.status(404).json({ error: "Not found" });
+  const token = getSupabaseAccessToken(req);
+  try {
+    if (token) await supabaseAuth.signOut(token);
+    clearSupabaseSessionCookie(res);
+    return res.status(204).end();
+  } catch (error) {
+    clearSupabaseSessionCookie(res);
+    return next(error);
+  }
+});
+
+app.post("/api/auth/recover", async (req, res, next) => {
+  try {
+    if (!config.supabaseAuthEnabled) return res.status(404).json({ error: "Not found" });
+    const body = z.object({ email: z.string().email() }).parse(req.body);
+    await supabaseAuth.recoverPassword(body.email);
+    return res.status(202).json({ accepted: true, message: "If the account exists, recovery instructions will be sent." });
+  } catch (error) { return next(error); }
+});
+
+app.post("/api/auth/refresh", async (req, res, next) => {
+  try {
+    if (!config.supabaseAuthEnabled) return res.status(404).json({ error: "Not found" });
+    const webClient = req.get("x-loopit-client") === "web";
+    const refreshToken = webClient
+      ? getSupabaseRefreshToken(req)
+      : z.string().min(20).max(8192).parse(req.body?.refreshToken);
+    if (!refreshToken) {
+      clearSupabaseSessionCookie(res);
+      return res.status(401).json({ error: "Session expired. Sign in again." });
+    }
+    const session = await supabaseAuth.refreshSession(refreshToken);
+    if (webClient) {
+      setSupabaseSessionCookie(res, session, process.env.SUPABASE_SESSION_SECRET);
+      return res.json({ refreshed: true });
+    }
+    return res.json({
+      token: session.accessToken,
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+      expiresIn: session.expiresIn
+    });
+  } catch (error) {
+    if (error instanceof SupabaseAuthApiError && error.status === 401) clearSupabaseSessionCookie(res);
+    return next(error);
+  }
+});
+
+app.post("/api/auth/bootstrap", supabaseBootstrapIdentity, async (req, res, next) => {
+  try {
+    if (!config.supabaseAuthEnabled) return res.status(404).json({ error: "Not found" });
+    const existing = await pool.query(
+      "SELECT id,name,email,auth_user_id FROM public.users WHERE auth_user_id=$1",
+      [req.authUser.authUserId]
+    );
+    if (existing.rows[0]) return res.json({ profile: existing.rows[0], created: false });
+    const displayName = z.string().trim().min(1).max(80).parse(req.body?.displayName);
+    const client = await pool.connect();
+    try {
+      const result = await bootstrapApplicationProfile(client, req.authUser, displayName);
+      return res.status(result.created ? 201 : 200).json(result);
+    } finally { client.release(); }
+  } catch (error) {
+    if (error instanceof LegacyProfileClaimRequiredError) {
+      return res.status(409).json({ code: error.code, error: error.message });
+    }
+    return next(error);
+  }
+});
+
+app.get("/api/me", supabaseIdentity, (req, res) => {
+  if (!config.supabaseAuthEnabled) return res.status(404).json({ error: "Not found" });
+  return res.json({ user: req.user });
+});
+
+app.get("/api/feed", async (_req, res, next) => {
+  if (!config.supabaseAuthEnabled) return next();
+  try {
+    const posts = await listPublishedPosts(pool, { limit: 50 });
+    return res.json({
+      posts: posts.map((post) => ({
+        ...post,
+        caption: post.body,
+        media_url: null,
+        like_count: null
+      }))
+    });
+  } catch (error) { return next(error); }
+});
+
+app.get("/api/posts/:id/comments", async (req, res, next) => {
+  if (!config.supabaseAuthEnabled) return next();
+  try {
+    const comments = await listPostComments(pool, req.params.id);
+    return res.json({ comments });
+  } catch (error) { return next(error); }
+});
+
+app.post("/api/posts/:id/comments", supabaseIdentity, rateLimit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
+  if (!config.supabaseAuthEnabled) return next();
+  try {
+    const body = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
+    const comment = await createPostComment(pool, {
+      postId: req.params.id,
+      profileId: req.user.id,
+      body: body.body
+    });
+    if (!comment) return res.status(404).json({ error: "Published post not found" });
+    return res.status(201).json({ comment });
+  } catch (error) { return next(error); }
 });
 
 app.post("/api/payments/checkout", requireAuth, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
@@ -748,6 +926,7 @@ app.post("/api/conversations/:id/messages", requireAuth, rateLimit({ windowMs: 6
 });
 
 io.use((socket, next) => {
+  if (config.supabaseAuthEnabled) return next(new Error("Realtime messaging is not enabled for the current live-schema API mode"));
   const token = socket.handshake.auth?.token;
   if (typeof token !== "string") return next(new Error("Authentication required"));
   try {
@@ -865,6 +1044,9 @@ app.get("/api/admin/stats", requireAuth, requireAdmin, async (_req, res, next) =
 });
 
 app.use((error, _req, res, _next) => {
+  if (error instanceof SupabaseIdentityError || error instanceof SupabaseAuthApiError) {
+    return res.status(error.status).json({ error: error.message, code: error.code });
+  }
   if (error?.name === "ZodError") return res.status(400).json({ error: "Invalid request", details: error.issues });
   if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
     return res.status(413).json({ error: "Media file exceeds the configured file-size limit" });
@@ -877,8 +1059,10 @@ app.use((error, _req, res, _next) => {
 
 const port = Number(process.env.PORT || 4000);
 try {
-  const schema = await assertApplicationSchema(pool);
-  console.info(`Validated ${schema.checkedTables.length} application tables before accepting traffic`);
+  const schema = config.supabaseAuthEnabled
+    ? await assertLiveSchema(pool)
+    : await assertApplicationSchema(pool);
+  console.info(`Validated ${schema.checkedTables.length} database tables before accepting traffic`);
   server.listen(port, "0.0.0.0", () => console.log(`LOOPIT API listening on http://0.0.0.0:${port}`));
 } catch (error) {
   console.error("LOOPIT API startup blocked by database schema compatibility check:", error.message);
