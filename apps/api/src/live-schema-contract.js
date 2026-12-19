@@ -44,19 +44,21 @@ export async function inspectLiveSchema(queryable) {
   }
   const [constraintResult, indexResult] = await Promise.all([
     queryable.query(
-      `SELECT tc.table_schema,tc.table_name,tc.constraint_type,kcu.column_name,
-              ccu.table_schema AS foreign_schema,ccu.table_name AS foreign_table,ccu.column_name AS foreign_column
-       FROM information_schema.table_constraints tc
-       LEFT JOIN information_schema.key_column_usage kcu
-         ON tc.constraint_catalog=kcu.constraint_catalog
-        AND tc.constraint_schema=kcu.constraint_schema
-        AND tc.constraint_name=kcu.constraint_name
-       LEFT JOIN information_schema.constraint_column_usage ccu
-         ON tc.constraint_catalog=ccu.constraint_catalog
-        AND tc.constraint_schema=ccu.constraint_schema
-        AND tc.constraint_name=ccu.constraint_name
-       WHERE tc.table_schema='public' AND tc.table_name = ANY($1::text[])
-         AND tc.constraint_type IN ('PRIMARY KEY','UNIQUE','FOREIGN KEY')`,
+      `SELECT n.nspname AS table_schema,t.relname AS table_name,
+              CASE c.contype WHEN 'p' THEN 'PRIMARY KEY' WHEN 'u' THEN 'UNIQUE' WHEN 'f' THEN 'FOREIGN KEY' END AS constraint_type,
+              a.attname AS column_name,fn.nspname AS foreign_schema,
+              ft.relname AS foreign_table,fa.attname AS foreign_column
+       FROM pg_constraint c
+       JOIN pg_class t ON t.oid=c.conrelid
+       JOIN pg_namespace n ON n.oid=t.relnamespace
+       LEFT JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS ck(attnum,ord) ON true
+       LEFT JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=ck.attnum
+       LEFT JOIN pg_class ft ON ft.oid=c.confrelid
+       LEFT JOIN pg_namespace fn ON fn.oid=ft.relnamespace
+       LEFT JOIN LATERAL unnest(c.confkey) WITH ORDINALITY AS fk(attnum,ord) ON fk.ord=ck.ord
+       LEFT JOIN pg_attribute fa ON fa.attrelid=ft.oid AND fa.attnum=fk.attnum
+       WHERE n.nspname='public' AND t.relname = ANY($1::text[])
+         AND c.contype IN ('p','u','f')`,
       [["users", "posts", "comments"]]
     ),
     queryable.query(
