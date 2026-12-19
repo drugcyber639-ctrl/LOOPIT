@@ -23,6 +23,7 @@
         "decode-uri-component": "^0.5.1"
       },
       "semver": "^7.8.6"
-    }
+    },
+    "metro": "0.83.8"
   }
 }
