@@ -1,11 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import express from "express";
+import http from "node:http";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { inspectLiveSchema } from "../src/live-schema-contract.js";
 import { bootstrapApplicationProfile, LegacyProfileClaimRequiredError } from "../src/supabase-identity.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "../src/live-content.js";
+import { createLiveApiRouter } from "../src/live-api-router.js";
 
 const connectionString = process.env.SCHEMA_TEST_DATABASE_URL;
 const pool = connectionString ? new pg.Pool({ connectionString }) : null;
@@ -14,6 +17,7 @@ const hiddenPostId = "c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12";
 const legacyAuthId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
 const claimAuthId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12";
 const concurrentAuthId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13";
+const journeyAuthId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14";
 
 after(async () => {
   await pool?.end();
@@ -129,6 +133,130 @@ test("concurrent profile bootstrap retries converge on one profile", { skip: !po
   assert.equal(results.filter(({ created }) => created).length, 1);
   const count = await pool.query("SELECT COUNT(*)::int AS count FROM public.users WHERE auth_user_id=$1", [concurrentAuthId]);
   assert.equal(count.rows[0].count, 1);
+});
+
+test("end-to-end registration, verified login, profile bootstrap, feed, comments, refresh and logout", { skip: !pool }, async () => {
+  const accessToken = "synthetic-access-token-for-live-api-journey";
+  const refreshToken = "synthetic-refresh-token-for-live-api-journey";
+  const rotatedRefreshToken = "rotated-refresh-token-for-live-api-journey";
+  const sessionSecret = "synthetic-live-api-session-secret-long-enough";
+  const email = "journey-member@example.test";
+  let signedOutToken = null;
+  let recoveredEmail = null;
+
+  const authApi = {
+    signUp: async (body) => ({ userId: journeyAuthId, confirmationRequired: true, displayName: body.displayName }),
+    signInWithPassword: async () => ({
+      accessToken, refreshToken, expiresIn: 3600,
+      identity: { authUserId: journeyAuthId, email, emailConfirmedAt: "2026-12-19T00:00:00.000Z" }
+    }),
+    refreshSession: async () => ({
+      accessToken: "rotated-access-token-for-live-api-journey",
+      refreshToken: rotatedRefreshToken,
+      expiresIn: 3600,
+      identity: { authUserId: journeyAuthId, email, emailConfirmedAt: "2026-12-19T00:00:00.000Z" }
+    }),
+    signOut: async (token) => { signedOutToken = token; },
+    recoverPassword: async (value) => { recoveredEmail = value; return { accepted: true }; }
+  };
+  const verifyUser = async (token) => {
+    assert.equal(token, accessToken);
+    return { authUserId: journeyAuthId, email, emailConfirmedAt: "2026-12-19T00:00:00.000Z" };
+  };
+  const app = express();
+  app.use(express.json());
+  app.use("/api", createLiveApiRouter({ queryable: pool, authApi, sessionSecret, verifyUser }));
+  app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const request = async (path, options = {}) => {
+    const response = await fetch(base + path, {
+      ...options,
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) }
+    });
+    const body = response.status === 204 ? null : await response.json();
+    return { response, body };
+  };
+
+  try {
+    const registration = await request("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ displayName: "Journey Member", email, password: "a-very-strong-password" })
+    });
+    assert.equal(registration.response.status, 202);
+    assert.equal(registration.body.confirmationRequired, true);
+    const beforeBootstrap = await pool.query("SELECT COUNT(*)::int AS count FROM public.users");
+    assert.equal(beforeBootstrap.rows[0].count, 7);
+
+    await pool.query("INSERT INTO auth.users (id) VALUES ($1)", [journeyAuthId]);
+    const login = await request("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password: "a-very-strong-password" })
+    });
+    assert.equal(login.response.status, 200);
+    assert.equal(login.body.accessToken, accessToken);
+    assert.equal(login.body.refreshToken, refreshToken);
+
+    const bootstrap = await request("/api/auth/bootstrap", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ displayName: "Journey Member" })
+    });
+    assert.equal(bootstrap.response.status, 201);
+    assert.equal(bootstrap.body.created, true);
+    assert.notEqual(bootstrap.body.profile.id, journeyAuthId);
+    assert.equal(bootstrap.body.profile.auth_user_id, journeyAuthId);
+
+    const me = await request("/api/me", {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    assert.equal(me.response.status, 200);
+    assert.equal(me.body.user.id, bootstrap.body.profile.id);
+
+    const feed = await request("/api/feed");
+    assert.equal(feed.response.status, 200);
+    assert.equal(feed.body.posts.length, 1);
+    assert.equal(feed.body.posts[0].media_url, null);
+    assert.equal(feed.body.posts[0].author_name, "Legacy profile 1");
+
+    const comment = await request(`/api/posts/${postId}/comments`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ body: "Journey comment" })
+    });
+    assert.equal(comment.response.status, 201);
+    assert.equal(comment.body.comment.body, "Journey comment");
+
+    const refresh = await request("/api/auth/refresh", {
+      method: "POST",
+      body: JSON.stringify({ refreshToken })
+    });
+    assert.equal(refresh.response.status, 200);
+    assert.equal(refresh.body.refreshToken, rotatedRefreshToken);
+
+    const recovery = await request("/api/auth/recover", {
+      method: "POST",
+      body: JSON.stringify({ email })
+    });
+    assert.equal(recovery.response.status, 202);
+    assert.equal(recoveredEmail, email);
+
+    const logout = await request("/api/auth/logout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    assert.equal(logout.response.status, 204);
+    assert.equal(signedOutToken, accessToken);
+
+    const legacy = await pool.query(
+      "SELECT COUNT(*)::int AS count, COUNT(auth_user_id)::int AS linked FROM public.users WHERE email LIKE 'legacy-%@example.test'"
+    );
+    assert.equal(legacy.rows[0].count, 7);
+    assert.equal(legacy.rows[0].linked, 0);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });
 
 test("synthetic schema drift is detected before API queries run", { skip: !pool }, async () => {
