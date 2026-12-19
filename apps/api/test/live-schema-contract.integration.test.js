@@ -5,7 +5,7 @@ import express from "express";
 import http from "node:http";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { inspectLiveSchema } from "../src/live-schema-contract.js";
+import { inspectLiveSchema, assertLiveSchema } from "../src/live-schema-contract.js";
 import { bootstrapApplicationProfile, LegacyProfileClaimRequiredError } from "../src/supabase-identity.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "../src/live-content.js";
 import { createLiveApiRouter } from "../src/live-api-router.js";
@@ -266,6 +266,16 @@ test("end-to-end registration, verified login, profile bootstrap, feed, comments
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
+});
+
+test("enabled Auth/feed API startup does not require disabled finance schema access", { skip: !pool }, async () => {
+  await pool.query("DROP SCHEMA loopit_finance CASCADE");
+  const report = await assertLiveSchema(pool);
+  assert.equal(report.compatible, true);
+  assert.deepEqual(report.checkedTables.sort(), ["public.comments", "public.posts", "public.users"]);
+  const fullInventory = await inspectLiveSchema(pool);
+  assert.equal(fullInventory.compatible, false);
+  assert.ok(fullInventory.missingTables.includes("loopit_finance.wallets"));
 });
 
 test("synthetic schema drift is detected before API queries run", { skip: !pool }, async () => {
