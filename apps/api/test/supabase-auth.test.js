@@ -13,7 +13,8 @@ const refreshToken = "refresh-token-".repeat(4);
 const user = {
   id: "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
   email: "member@example.test",
-  email_confirmed_at: "2026-12-19T00:00:00.000Z"
+  email_confirmed_at: "2026-12-19T00:00:00.000Z",
+  user_metadata: { display_name: "Member Name" }
 };
 
 function response(data, status = 200) {
@@ -100,6 +101,7 @@ test("password login validates the returned access token with Supabase Auth", as
   assert.equal(session.accessToken, accessToken);
   assert.equal(session.refreshToken, refreshToken);
   assert.equal(session.identity.authUserId, user.id);
+  assert.equal(session.identity.displayName, "Member Name");
 });
 
 test("password login rejects sessions without explicit email verification", async () => {
