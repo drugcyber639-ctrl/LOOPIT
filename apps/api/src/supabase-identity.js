@@ -69,13 +69,13 @@ export async function verifySupabaseAccessToken(token, {
   if (!uuidSchema.safeParse(user?.id).success || !emailSchema.safeParse(user?.email).success) {
     throw new SupabaseIdentityError("INVALID_IDENTITY", "Authenticated identity is incomplete.");
   }
-  if (!(user.email_confirmed_at || user.confirmed_at)) {
+  if (!user.email_confirmed_at) {
     throw new SupabaseIdentityError("EMAIL_NOT_VERIFIED", "Verify your email before accessing LOOPIT.", 403);
   }
   return Object.freeze({
     authUserId: user.id,
     email: user.email,
-    emailConfirmedAt: user.email_confirmed_at || user.confirmed_at
+    emailConfirmedAt: user.email_confirmed_at
   });
 }
 
@@ -92,6 +92,7 @@ export async function bootstrapApplicationProfile(client, authUser, displayName)
   await client.query("BEGIN");
   try {
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [authUserId]);
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`email:${email}`]);
 
     const linked = await client.query(
       "SELECT id,name,email,auth_user_id FROM public.users WHERE auth_user_id=$1 FOR UPDATE",
