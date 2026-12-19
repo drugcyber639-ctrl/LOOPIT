@@ -88,9 +88,10 @@ export function createSupabaseAuthApi({
       const validEmail = emailSchema.parse(email).toLowerCase();
       const validPassword = passwordSchema.parse(password);
       const name = z.string().trim().min(1).max(80).parse(displayName);
-      const path = new URL("signup", base);
-      if (configuredRedirect) path.searchParams.set("redirect_to", configuredRedirect);
-      const result = await request(path.pathname.replace(/^\/auth\/v1\//, "") + path.search, {
+      const query = new URLSearchParams();
+      if (configuredRedirect) query.set("redirect_to", configuredRedirect);
+      const suffix = query.size ? `?${query.toString()}` : "";
+      const result = await request(`signup${suffix}`, {
         body: { email: validEmail, password: validPassword, data: { display_name: name } }
       });
       return {
@@ -154,9 +155,10 @@ export function createSupabaseAuthApi({
 
     async recoverPassword(email) {
       const validEmail = emailSchema.parse(email).toLowerCase();
-      const path = new URL("recover", base);
-      if (configuredRedirect) path.searchParams.set("redirect_to", configuredRedirect);
-      await request(path.pathname.replace(/^\/auth\/v1\//, "") + path.search, {
+      const query = new URLSearchParams();
+      if (configuredRedirect) query.set("redirect_to", configuredRedirect);
+      const suffix = query.size ? `?${query.toString()}` : "";
+      await request(`recover${suffix}`, {
         body: { email: validEmail }
       });
       return { accepted: true };
