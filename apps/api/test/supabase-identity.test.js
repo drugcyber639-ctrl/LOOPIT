@@ -31,7 +31,7 @@ test("unverified Supabase identities are denied", async () => {
     verifySupabaseAccessToken("a".repeat(32), {
       supabaseUrl: "https://example.supabase.co",
       publishableKey: "sb_publishable_test",
-      fetchImpl: async () => new Response(JSON.stringify({ ...verifiedUser, email_confirmed_at: null, confirmed_at: null }), { status: 200 })
+      fetchImpl: async () => new Response(JSON.stringify({ ...verifiedUser, email_confirmed_at: null, confirmed_at: "2026-12-19T00:00:00.000Z" }), { status: 200 })
     }),
     (error) => error instanceof SupabaseIdentityError && error.code === "EMAIL_NOT_VERIFIED" && error.status === 403
   );
