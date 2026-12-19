@@ -175,9 +175,20 @@ export function createSupabaseAuthApi({
       return { updated: true, email: identity.email };
     },
 
-    async signOut(accessToken) {
-      if (typeof accessToken !== "string" || accessToken.length < 20 || accessToken.length > 8192) return;
-      await request("logout", { token: accessToken });
+    async signOut(accessToken, refreshToken) {
+      let token = accessToken;
+      if ((typeof token !== "string" || token.length < 20 || token.length > 8192) &&
+          typeof refreshToken === "string" && refreshToken.length >= 20 && refreshToken.length <= 8192) {
+        token = (await this.refreshSession(refreshToken)).accessToken;
+      }
+      if (typeof token !== "string" || token.length < 20 || token.length > 8192) return;
+      try {
+        await request("logout", { token });
+      } catch (error) {
+        if (error?.status !== 401 || typeof refreshToken !== "string") throw error;
+        const refreshed = await this.refreshSession(refreshToken);
+        await request("logout", { token: refreshed.accessToken });
+      }
     },
 
     async recoverPassword(email, redirectToOverride) {
