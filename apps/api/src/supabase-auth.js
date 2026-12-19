@@ -23,7 +23,7 @@ function configuration({ supabaseUrl, publishableKey }) {
   } catch {
     throw new SupabaseAuthApiError("AUTH_NOT_CONFIGURED", "Authentication is not configured.", 503);
   }
-  if (base.protocol !== "https:" && base.hostname !== "localhost") {
+  if (base.protocol !== "https:" && !(base.protocol === "http:" && base.hostname === "localhost")) {
     throw new SupabaseAuthApiError("AUTH_NOT_CONFIGURED", "Authentication requires HTTPS.", 503);
   }
   return { base, publishableKey };
@@ -36,7 +36,7 @@ function redirectUrl(value) {
     throw new SupabaseAuthApiError("INVALID_REDIRECT", "The authentication redirect URL is invalid.", 400);
   }
   const secureWebUrl = url.protocol === "https:";
-  const localDevelopmentUrl = url.hostname === "localhost";
+  const localDevelopmentUrl = url.protocol === "http:" && url.hostname === "localhost";
   const registeredMobileCallback = url.protocol === "loopit:" && url.hostname === "auth" && url.pathname === "/callback";
   if (!secureWebUrl && !localDevelopmentUrl && !registeredMobileCallback) {
     throw new SupabaseAuthApiError("INVALID_REDIRECT", "The authentication redirect URL must be HTTPS or the registered LOOPIT mobile callback.", 400);
