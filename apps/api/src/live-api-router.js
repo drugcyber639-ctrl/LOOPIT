@@ -1,0 +1,176 @@
+import express from "express";
+import { z } from "zod";
+import { rateLimit } from "./security.js";
+import {
+  createSupabaseIdentityMiddleware, bootstrapApplicationProfile,
+  LegacyProfileClaimRequiredError
+} from "./supabase-identity.js";
+import {
+  getSupabaseAccessToken, getSupabaseRefreshToken,
+  setSupabaseSessionCookie, clearSupabaseSessionCookie
+} from "./supabase-session.js";
+import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
+
+export function createLiveApiRouter({
+  queryable,
+  authApi,
+  sessionSecret,
+  verifyUser,
+  secureCookies = process.env.NODE_ENV === "production"
+}) {
+  if (!queryable || !authApi || !sessionSecret) {
+    throw new Error("Live API router requires a database, Supabase Auth client, and session secret");
+  }
+  const router = express.Router();
+  const getToken = (req) => getSupabaseAccessToken(req, sessionSecret);
+  const identityOptions = { queryable, getToken, ...(verifyUser ? { verifyUser } : {}) };
+  const requireIdentity = createSupabaseIdentityMiddleware(identityOptions);
+  const requireBootstrapIdentity = createSupabaseIdentityMiddleware({
+    ...identityOptions,
+    allowUnlinkedProfile: true
+  });
+
+  router.post("/auth/register", rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+    try {
+      const body = z.object({
+        displayName: z.string().trim().min(1).max(80),
+        email: z.string().email(),
+        password: z.string().min(8).max(128)
+      }).parse(req.body);
+      const result = await authApi.signUp(body);
+      return res.status(202).json(result);
+    } catch (error) { return next(error); }
+  });
+
+  router.post("/auth/login", rateLimit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
+    try {
+      const body = z.object({
+        email: z.string().email(),
+        password: z.string().min(1).max(128)
+      }).parse(req.body);
+      const session = await authApi.signInWithPassword(body);
+      if (req.get("x-loopit-client") === "web") {
+        setSupabaseSessionCookie(res, session, sessionSecret, { secure: secureCookies });
+        return res.json({ authenticated: true, user: { email: session.identity.email } });
+      }
+      return res.json({
+        token: session.accessToken,
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+        expiresIn: session.expiresIn,
+        user: { email: session.identity.email, authUserId: session.identity.authUserId }
+      });
+    } catch (error) { return next(error); }
+  });
+
+  router.post("/auth/logout", async (req, res, next) => {
+    const token = getToken(req);
+    try {
+      if (token) await authApi.signOut(token);
+      clearSupabaseSessionCookie(res, { secure: secureCookies });
+      return res.status(204).end();
+    } catch (error) {
+      clearSupabaseSessionCookie(res, { secure: secureCookies });
+      return next(error);
+    }
+  });
+
+  router.post("/auth/recover", rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+    try {
+      const body = z.object({ email: z.string().email() }).parse(req.body);
+      await authApi.recoverPassword(body.email);
+      return res.status(202).json({
+        accepted: true,
+        message: "If the account exists, password recovery instructions will be sent."
+      });
+    } catch (error) { return next(error); }
+  });
+
+  router.post("/auth/refresh", rateLimit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
+    try {
+      const webClient = req.get("x-loopit-client") === "web";
+      const refreshToken = webClient
+        ? getSupabaseRefreshToken(req, sessionSecret)
+        : z.string().min(20).max(8192).parse(req.body?.refreshToken);
+      if (!refreshToken) {
+        clearSupabaseSessionCookie(res, { secure: secureCookies });
+        return res.status(401).json({ error: "Session expired. Sign in again." });
+      }
+      const session = await authApi.refreshSession(refreshToken);
+      if (webClient) {
+        setSupabaseSessionCookie(res, session, sessionSecret, { secure: secureCookies });
+        return res.json({ refreshed: true });
+      }
+      return res.json({
+        token: session.accessToken,
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+        expiresIn: session.expiresIn
+      });
+    } catch (error) {
+      if (error?.status === 401) clearSupabaseSessionCookie(res, { secure: secureCookies });
+      return next(error);
+    }
+  });
+
+  router.post("/auth/bootstrap", requireBootstrapIdentity, async (req, res, next) => {
+    try {
+      const existing = await queryable.query(
+        "SELECT id,name,email,auth_user_id FROM public.users WHERE auth_user_id=$1",
+        [req.authUser.authUserId]
+      );
+      if (existing.rows[0]) return res.json({ profile: existing.rows[0], created: false });
+      const displayName = z.string().trim().min(1).max(80).parse(req.body?.displayName);
+      const client = await queryable.connect();
+      try {
+        const result = await bootstrapApplicationProfile(client, req.authUser, displayName);
+        return res.status(result.created ? 201 : 200).json(result);
+      } finally { client.release(); }
+    } catch (error) {
+      if (error instanceof LegacyProfileClaimRequiredError) {
+        return res.status(409).json({ code: error.code, error: error.message });
+      }
+      return next(error);
+    }
+  });
+
+  router.get("/me", requireIdentity, (_req, res) => {
+    return res.json({ user: _req.user });
+  });
+
+  router.get("/feed", async (_req, res, next) => {
+    try {
+      const posts = await listPublishedPosts(queryable, { limit: 50 });
+      return res.json({
+        posts: posts.map((post) => ({
+          ...post,
+          caption: post.body,
+          media_url: null,
+          like_count: null
+        }))
+      });
+    } catch (error) { return next(error); }
+  });
+
+  router.get("/posts/:id/comments", async (req, res, next) => {
+    try {
+      const comments = await listPostComments(queryable, req.params.id);
+      return res.json({ comments });
+    } catch (error) { return next(error); }
+  });
+
+  router.post("/posts/:id/comments", requireIdentity, rateLimit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
+    try {
+      const body = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
+      const comment = await createPostComment(queryable, {
+        postId: req.params.id,
+        profileId: req.user.id,
+        body: body.body
+      });
+      if (!comment) return res.status(404).json({ error: "Published post not found" });
+      return res.status(201).json({ comment });
+    } catch (error) { return next(error); }
+  });
+
+  return router;
+}
