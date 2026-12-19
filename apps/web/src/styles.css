@@ -17,3 +17,14 @@ button { background: #7c3aed; color: white; font-weight: 800; cursor: pointer; }
 article { margin-bottom: 24px; background: #18181b; border-radius: 16px; overflow: hidden; padding-bottom: 16px; }
 article video { width: 100%; max-height: 560px; background: #000; }
 article h2, article p, article small { margin-left: 16px; }
+
+.comments { margin: 16px; padding-top: 12px; border-top: 1px solid #27272a; }
+.comments > strong { display: block; margin-bottom: 8px; }
+.comments p { margin: 6px 0; color: #d4d4d8; }
+.comments form { display: flex; gap: 8px; margin-top: 10px; }
+.comments form input { min-width: 0; flex: 1; }
+@media (max-width: 760px) {
+  nav { gap: 12px; }
+  .login { width: 100%; margin-left: 0; justify-content: flex-start; }
+  .auth-links { justify-content: flex-start; }
+}
