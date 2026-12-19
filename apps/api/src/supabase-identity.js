@@ -73,10 +73,12 @@ export async function verifySupabaseAccessToken(token, {
   if (!user.email_confirmed_at) {
     throw new SupabaseIdentityError("EMAIL_NOT_VERIFIED", "Verify your email before accessing LOOPIT.", 403);
   }
+  const metadataName = z.string().trim().min(1).max(80).safeParse(user.user_metadata?.display_name);
   return Object.freeze({
     authUserId: user.id,
     email: user.email,
-    emailConfirmedAt: user.email_confirmed_at
+    emailConfirmedAt: user.email_confirmed_at,
+    displayName: metadataName.success ? metadataName.data : null
   });
 }
 
