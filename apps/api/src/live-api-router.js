@@ -144,6 +144,7 @@ export function createLiveApiRouter({
       } finally { client.release(); }
     } catch (error) {
       if (error instanceof LegacyProfileClaimRequiredError) {
+        clearSupabaseSessionCookie(res, { secure: secureCookies });
         return res.status(409).json({ code: error.code, error: error.message });
       }
       return next(error);
