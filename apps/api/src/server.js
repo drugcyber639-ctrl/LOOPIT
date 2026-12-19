@@ -66,7 +66,7 @@ if (config.supabaseAuthEnabled) {
       (method === "GET" && ["/health", "/feed", "/me"].includes(path)) ||
       (method === "POST" && [
         "/auth/register", "/auth/login", "/auth/logout", "/auth/recover",
-        "/auth/refresh", "/auth/bootstrap"
+        "/auth/refresh", "/auth/bootstrap", "/auth/password"
       ].includes(path)) ||
       (/^\/posts\/[0-9a-f-]+\/comments$/i.test(path) && ["GET", "POST"].includes(method));
     if (!allowed) return res.status(404).json({ error: "This API capability is not enabled for the verified live schema." });
