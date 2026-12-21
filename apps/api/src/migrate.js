@@ -24,16 +24,21 @@ const migrations = files.map((file) => {
 });
 
 let client;
-let lockAcquired = false;
+let transactionStarted = false;
 try {
   client = await pool.connect();
-  await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", ["loopit:migrations"]);
-  lockAcquired = true;
+
+  // Transaction-scoped advisory locks are retained by PostgreSQL transaction
+  // poolers (including Supabase transaction mode). Session-scoped advisory
+  // locks are not safe through a transaction pooler.
+  await client.query("BEGIN");
+  transactionStarted = true;
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["loopit:migrations"]);
 
   const trackedTable = await client.query("SELECT to_regclass('public.loopit_schema_migrations') IS NOT NULL AS tracking_table_exists");
   const migrationTables = [...new Set(migrations.flatMap(({ sql }) => {
     const names = [];
-    for (const match of sql.matchAll(/^\s*(?:CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS|ALTER\s+TABLE)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gim)) {
+    for (const match of sql.matchAll(/^\\s*(?:CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS|ALTER\\s+TABLE)\\s+([a-zA-Z_][a-zA-Z0-9_]*)/gim)) {
       names.push(match[1]);
     }
     return names;
@@ -91,24 +96,32 @@ try {
       continue;
     }
 
-    await client.query("BEGIN");
+    // The outer transaction owns the advisory lock. Savepoints preserve a
+    // clear per-migration failure boundary without releasing that lock.
+    await client.query("SAVEPOINT loopit_migration_apply");
     try {
       await client.query(migration.sql);
       await client.query(
         "INSERT INTO public.loopit_schema_migrations (filename,checksum) VALUES ($1,$2)",
         [migration.file, migration.checksum]
       );
-      await client.query("COMMIT");
+      await client.query("RELEASE SAVEPOINT loopit_migration_apply");
       console.log(`Applied ${migration.file}`);
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
+      await client.query("ROLLBACK TO SAVEPOINT loopit_migration_apply").catch(() => {});
       throw new Error(`Migration ${migration.file} failed; its transaction was rolled back.`, { cause: error });
     }
   }
-} finally {
-  if (client && lockAcquired) {
-    await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", ["loopit:migrations"]).catch(() => {});
+
+  await client.query("COMMIT");
+  transactionStarted = false;
+} catch (error) {
+  if (client && transactionStarted) {
+    await client.query("ROLLBACK").catch(() => {});
+    transactionStarted = false;
   }
+  throw error;
+} finally {
   client?.release();
   await pool.end();
 }
