@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 20
     env:
       SCHEMA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/loopit_test
+      MIGRATION_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/loopit_migration_test
     services:
       postgres:
         image: postgres:17
@@ -115,6 +116,15 @@ jobs:
           for (const [name, item] of Object.entries(report.vulnerabilities ?? {})) {
             console.log('POST_FIX_AUDIT_PACKAGE', JSON.stringify({ name, severity: item.severity, range: item.range }));
           }
+          NODE
+      - name: Create isolated migration integration database
+        run: |
+          node --input-type=module <<'NODE'
+          import pg from 'pg';
+          const client = new pg.Client({ connectionString: 'postgres://postgres:postgres@localhost:5432/postgres' });
+          await client.connect();
+          await client.query('CREATE DATABASE loopit_migration_test');
+          await client.end();
           NODE
       - name: API unit tests
         run: npm test
