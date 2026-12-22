@@ -38,7 +38,7 @@ try {
   const trackedTable = await client.query("SELECT to_regclass('public.loopit_schema_migrations') IS NOT NULL AS tracking_table_exists");
   const migrationTables = [...new Set(migrations.flatMap(({ sql }) => {
     const names = [];
-    for (const match of sql.matchAll(/^\\s*(?:CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS|ALTER\\s+TABLE)\\s+([a-zA-Z_][a-zA-Z0-9_]*)/gim)) {
+    for (const match of sql.matchAll(/^\s*(?:CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS|ALTER\s+TABLE)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gim)) {
       names.push(match[1]);
     }
     return names;
