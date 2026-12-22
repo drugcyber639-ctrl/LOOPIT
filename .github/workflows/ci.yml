@@ -149,6 +149,13 @@ jobs:
           }
           console.log('Loopit preview bundle verified: dist/index.html and relative asset URLs.');
           NODE
+      - name: Upload testable web preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: loopit-web-preview
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
       - name: Commit tested dependency lockfile updates
         if: contains(github.event.head_commit.message, '[apply-safe-audit-fixes]')
         shell: bash
