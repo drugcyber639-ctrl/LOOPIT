@@ -10,11 +10,13 @@ import {
   setSupabaseSessionCookie, clearSupabaseSessionCookie
 } from "./supabase-session.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
+import { countLikes, setLike, setFollow, viewerState, getPublicProfile, search } from "./live-social.js";
 
 export function createLiveApiRouter({
   queryable,
   authApi,
   storageApi = null,
+  socialEnabled = false,
   sessionSecret,
   verifyUser,
   secureCookies = process.env.NODE_ENV === "production"
@@ -179,16 +181,68 @@ export function createLiveApiRouter({
   router.get("/feed", async (_req, res, next) => {
     try {
       const posts = await listPublishedPosts(queryable, { limit: 50 });
+      const likes = socialEnabled ? await countLikes(queryable, posts.map((post) => post.id)) : null;
       return res.json({
+        features: { social: socialEnabled },
         posts: posts.map((post) => ({
           ...post,
           caption: post.body,
           media_url: null,
-          like_count: null
+          like_count: likes ? likes.get(post.id) || 0 : null
         }))
       });
     } catch (error) { return next(error); }
   });
+
+  router.get("/search", rateLimit({ windowMs: 60_000, max: 30 }), async (req, res, next) => {
+    try {
+      const term = z.string().trim().min(2).max(60).safeParse(req.query.q);
+      if (!term.success) return res.status(400).json({ error: "Enter 2 to 60 characters to search." });
+      return res.json(await search(queryable, term.data));
+    } catch (error) { return next(error); }
+  });
+
+  router.get("/users/:id", async (req, res, next) => {
+    try {
+      if (!z.string().uuid().safeParse(req.params.id).success) return res.status(404).json({ error: "Profile not found" });
+      const profile = await getPublicProfile(queryable, req.params.id, { follows: socialEnabled });
+      if (!profile) return res.status(404).json({ error: "Profile not found" });
+      return res.json({ profile });
+    } catch (error) { return next(error); }
+  });
+
+  if (socialEnabled) {
+    const writeLimit = rateLimit({ windowMs: 60_000, max: 60 });
+    const validId = (value) => z.string().uuid().safeParse(value).success;
+
+    router.get("/me/social", requireIdentity, async (req, res, next) => {
+      try { return res.json(await viewerState(queryable, req.user.id)); }
+      catch (error) { return next(error); }
+    });
+
+    const like = (liked) => async (req, res, next) => {
+      try {
+        if (!validId(req.params.id)) return res.status(404).json({ error: "Published post not found" });
+        const result = await setLike(queryable, { postId: req.params.id, profileId: req.user.id, liked });
+        if (!result) return res.status(404).json({ error: "Published post not found" });
+        return res.json(result);
+      } catch (error) { return next(error); }
+    };
+    router.post("/posts/:id/like", requireIdentity, writeLimit, like(true));
+    router.delete("/posts/:id/like", requireIdentity, writeLimit, like(false));
+
+    const follow = (following) => async (req, res, next) => {
+      try {
+        if (!validId(req.params.id)) return res.status(404).json({ error: "Profile not found" });
+        const result = await setFollow(queryable, { targetId: req.params.id, profileId: req.user.id, following });
+        if (result.error === "self") return res.status(400).json({ error: "You cannot follow yourself." });
+        if (result.error) return res.status(404).json({ error: "Profile not found" });
+        return res.json(result);
+      } catch (error) { return next(error); }
+    };
+    router.post("/users/:id/follow", requireIdentity, writeLimit, follow(true));
+    router.delete("/users/:id/follow", requireIdentity, writeLimit, follow(false));
+  }
 
   router.get("/posts/:id/comments", async (req, res, next) => {
     try {

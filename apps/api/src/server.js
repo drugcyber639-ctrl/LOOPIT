@@ -15,6 +15,7 @@ import { verifyStripeSignature } from "./payments.js";
 import { assertApplicationSchema } from "./schema-guard.js";
 import { assertLiveSchema } from "./live-schema-contract.js";
 import { createLiveApiRouter } from "./live-api-router.js";
+import { isLiveCapability } from "./live-capabilities.js";
 import { createSupabaseStorageApi } from "./supabase-storage.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
 import {
@@ -39,6 +40,7 @@ const io = new SocketServer(server, { cors: { origin: corsOrigin, credentials: t
 const supabaseAuth = config.supabaseAuthEnabled ? createSupabaseAuthApi() : null;
 const supabaseStorageEnabled = config.supabaseAuthEnabled && process.env.SUPABASE_MEDIA_PRIVATE_BUCKET_CONFIRMED === "true";
 const supabaseStorage = supabaseStorageEnabled ? createSupabaseStorageApi() : null;
+const socialEnabled = process.env.SOCIAL_FEATURES_ENABLED === "true";
 const supabaseTokenResolver = (req) => getSupabaseAccessToken(req);
 const supabaseIdentity = createSupabaseIdentityMiddleware({
   queryable: pool,
@@ -63,23 +65,17 @@ app.use(express.json({ limit: "2mb" }));
 
 if (config.supabaseAuthEnabled) {
   app.use("/api", (req, res, next) => {
-    const path = req.path;
-    const method = req.method;
-    const allowed =
-      (method === "GET" && ["/health", "/feed", "/me"].includes(path)) ||
-      (method === "POST" && [
-        "/auth/register", "/auth/login", "/auth/logout", "/auth/recover",
-        "/auth/refresh", "/auth/bootstrap", "/auth/password"
-      ].includes(path)) ||
-      (supabaseStorageEnabled && method === "POST" && path === "/media/upload-intents") ||
-      (/^\/posts\/[0-9a-f-]+\/comments$/i.test(path) && ["GET", "POST"].includes(method));
-    if (!allowed) return res.status(404).json({ error: "This API capability is not enabled for the verified live schema." });
+    const options = { storage: supabaseStorageEnabled, social: socialEnabled };
+    if (!isLiveCapability(req.method, req.path, options)) {
+      return res.status(404).json({ error: "This API capability is not enabled for the verified live schema." });
+    }
     return next();
   });
   app.use("/api", createLiveApiRouter({
     queryable: pool,
     authApi: supabaseAuth,
     storageApi: supabaseStorage,
+    socialEnabled,
     sessionSecret: process.env.SUPABASE_SESSION_SECRET
   }));
 }

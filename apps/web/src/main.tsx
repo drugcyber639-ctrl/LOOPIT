@@ -25,6 +25,9 @@ async function refreshWebSession() {
 
 type Post = {
   id: string;
+  author_id: string;
+  like_count?: number | null;
+  body?: string;
   author_name: string;
   title: string;
   caption?: string;
@@ -33,6 +36,9 @@ type Post = {
 };
 type Profile = { id: string; name: string; email: string; auth_user_id: string };
 type Comment = { id: string; body: string; author_name: string; created_at: string };
+
+type PublicProfile = { id: string; name: string; followers?: number; following?: number; posts: Post[] };
+type SearchResults = { users: { id: string; name: string }[]; posts: Post[] };
 
 type AuthMode = "login" | "register" | "recover" | "reset";
 
@@ -48,6 +54,14 @@ function App() {
   const [recoveryToken, setRecoveryToken] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [feedState, setFeedState] = useState<"loading" | "ready" | "error">("loading");
+  const [social, setSocial] = useState(false);
+  const [liked, setLiked] = useState<string[]>([]);
+  const [followingIds, setFollowingIds] = useState<string[]>([]);
+  const [view, setView] = useState<"home" | "discover" | "profile">("home");
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<SearchResults | null>(null);
+  const [viewed, setViewed] = useState<PublicProfile | null>(null);
 
   async function request(path: string, options: RequestInit = {}) {
     const headers = new Headers(options.headers);
@@ -68,15 +82,20 @@ function App() {
       if (await refreshWebSession()) response = await send();
     }
     const text = await response.text();
-    const data = text ? JSON.parse(text) : {};
+    let data: any = {};
+    try { data = text ? JSON.parse(text) : {}; }
+    catch { if (response.ok) throw new Error("The server sent an unreadable response"); }
     if (!response.ok) throw new Error(data.error || "Request failed");
     return data;
   }
 
   async function loadFeed() {
+    setFeedState("loading");
     try {
       const feed = await request("/api/feed");
       setPosts(feed.posts);
+      setSocial(Boolean(feed.features?.social));
+      setFeedState("ready");
       const entries = await Promise.all(feed.posts.map(async (post: Post) => {
         try {
           const result = await request(`/api/posts/${post.id}/comments`);
@@ -87,9 +106,55 @@ function App() {
       }));
       setCommentsByPost(Object.fromEntries(entries));
     } catch (error) {
+      setFeedState("error");
       setStatus(error instanceof Error ? error.message : "Could not load published posts");
     }
   }
+
+  function report(error: unknown, fallback: string) {
+    setStatus(error instanceof Error ? error.message : fallback);
+  }
+
+  async function openProfile(id: string) {
+    setView("profile");
+    setViewed(null);
+    setStatus("");
+    try { setViewed((await request(`/api/users/${id}`)).profile); }
+    catch (error) { report(error, "Could not load this profile"); setView("home"); }
+  }
+
+  async function runSearch(event: React.FormEvent) {
+    event.preventDefault();
+    if (query.trim().length < 2) return setStatus("Enter at least 2 characters to search.");
+    setStatus("");
+    try { setResults(await request(`/api/search?q=${encodeURIComponent(query.trim())}`)); }
+    catch (error) { report(error, "Search failed"); }
+  }
+
+  async function toggleLike(postId: string) {
+    const next = !liked.includes(postId);
+    try {
+      const result = await request(`/api/posts/${postId}/like`, { method: next ? "POST" : "DELETE" });
+      setLiked((current) => next ? [...current, postId] : current.filter((id) => id !== postId));
+      setPosts((current) => current.map((post) => post.id === postId ? { ...post, like_count: result.likeCount } : post));
+    } catch (error) { report(error, "Could not update your like"); }
+  }
+
+  async function toggleFollow(userId: string) {
+    const next = !followingIds.includes(userId);
+    try {
+      await request(`/api/users/${userId}/follow`, { method: next ? "POST" : "DELETE" });
+      setFollowingIds((current) => next ? [...current, userId] : current.filter((id) => id !== userId));
+      if (viewed?.id === userId) await openProfile(userId);
+    } catch (error) { report(error, "Could not update follow"); }
+  }
+
+  useEffect(() => {
+    if (!profile || !social) { setLiked([]); setFollowingIds([]); return; }
+    void request("/api/me/social")
+      .then((data) => { setLiked(data.likedPostIds); setFollowingIds(data.followingIds); })
+      .catch((error) => report(error, "Could not load your likes and follows"));
+  }, [profile?.id, social]);
 
   async function submitComment(postId: string, event: React.FormEvent) {
     event.preventDefault();
@@ -207,7 +272,11 @@ function App() {
     <main>
       <nav>
         <strong>LOOPIT</strong>
-        <div>Home · Discover · LIVE</div>
+        <div className="tabs">
+          <button type="button" aria-current={view === "home"} onClick={() => setView("home")}>Home</button>
+          <button type="button" aria-current={view === "discover"} onClick={() => setView("discover")}>Discover</button>
+          {profile ? <button type="button" aria-current={view === "profile" && viewed?.id === profile.id} onClick={() => openProfile(profile.id)}>Profile</button> : null}
+        </div>
         {profile && mode !== "reset" ? (
           <div className="login">
             <span>{profile.name}</span>
@@ -232,34 +301,83 @@ function App() {
         )}
       </nav>
       {status ? <p className="status">{status}</p> : null}
-      <section className="feed">
-        {posts.length === 0 ? (
-          <div className="empty">
-            <h1>Social media, live and in the loop.</h1>
-            <p>No published posts are available yet.</p>
-          </div>
-        ) : posts.map((post) => (
-          <article key={post.id}>
-            {post.media_url ? <video src={post.media_url.startsWith("/") ? `${API_URL}${post.media_url}` : post.media_url} controls /> : null}
-            <h2>{post.author_name}</h2>
-            <h3>{post.title}</h3>
-            {post.caption ? <p>{post.caption}</p> : null}
-            <small>{new Date(post.created_at).toLocaleString()}</small>
-            <section className="comments">
-              <strong>Comments</strong>
-              {(commentsByPost[post.id] || []).map((comment) => (
-                <p key={comment.id}><b>{comment.author_name}</b> {comment.body}</p>
+      {view === "home" ? (
+        <section className="feed">
+          {feedState === "loading" ? <div className="empty"><p>Loading posts…</p></div>
+          : feedState === "error" ? <div className="empty"><p>Could not load the feed.</p><button onClick={loadFeed}>Try again</button></div>
+          : posts.length === 0 ? (
+            <div className="empty">
+              <h1>Social media, live and in the loop.</h1>
+              <p>No published posts are available yet.</p>
+            </div>
+          ) : posts.map((post) => (
+            <article key={post.id}>
+              {post.media_url ? <video src={post.media_url.startsWith("/") ? `${API_URL}${post.media_url}` : post.media_url} controls playsInline /> : null}
+              <header>
+                <button className="link" onClick={() => openProfile(post.author_id)}>{post.author_name}</button>
+                {social && profile && profile.id !== post.author_id ? (
+                  <button onClick={() => toggleFollow(post.author_id)}>{followingIds.includes(post.author_id) ? "Following" : "Follow"}</button>
+                ) : null}
+              </header>
+              <h3>{post.title}</h3>
+              {post.caption ? <p>{post.caption}</p> : null}
+              <small>{new Date(post.created_at).toLocaleString()}</small>
+              {social ? (
+                <button className="like" aria-pressed={liked.includes(post.id)} disabled={!profile} onClick={() => toggleLike(post.id)}>
+                  {liked.includes(post.id) ? "♥" : "♡"} {post.like_count ?? 0}
+                </button>
+              ) : null}
+              <section className="comments">
+                <strong>Comments</strong>
+                {(commentsByPost[post.id] || []).map((comment) => (
+                  <p key={comment.id}><b>{comment.author_name}</b> {comment.body}</p>
+                ))}
+                {profile ? (
+                  <form onSubmit={(event) => submitComment(post.id, event)}>
+                    <input value={commentDrafts[post.id] || ""} onChange={(event) => setCommentDrafts((current) => ({ ...current, [post.id]: event.target.value }))} placeholder="Write a comment" maxLength={2000} />
+                    <button type="submit">Comment</button>
+                  </form>
+                ) : <small>Sign in to comment.</small>}
+              </section>
+            </article>
+          ))}
+        </section>
+      ) : view === "discover" ? (
+        <section className="feed">
+          <form className="search" onSubmit={runSearch}>
+            <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search people and posts" maxLength={60} />
+            <button type="submit">Search</button>
+          </form>
+          {results ? (
+            <>
+              {results.users.length + results.posts.length === 0 ? <p className="status">No matches.</p> : null}
+              {results.users.map((user) => <button key={user.id} className="row" onClick={() => openProfile(user.id)}>{user.name}</button>)}
+              {results.posts.map((post) => (
+                <button key={post.id} className="row" onClick={() => openProfile(post.author_id)}>
+                  <b>{post.title}</b> · {post.author_name}
+                </button>
               ))}
-              {profile ? (
-                <form onSubmit={(event) => submitComment(post.id, event)}>
-                  <input value={commentDrafts[post.id] || ""} onChange={(event) => setCommentDrafts((current) => ({ ...current, [post.id]: event.target.value }))} placeholder="Write a comment" maxLength={2000} />
-                  <button type="submit">Comment</button>
-                </form>
-              ) : <small>Sign in to comment.</small>}
-            </section>
-          </article>
-        ))}
-      </section>
+            </>
+          ) : null}
+        </section>
+      ) : (
+        <section className="feed">
+          {viewed ? (
+            <>
+              <header>
+                <h1>{viewed.name}</h1>
+                {social && profile && profile.id !== viewed.id ? (
+                  <button onClick={() => toggleFollow(viewed.id)}>{followingIds.includes(viewed.id) ? "Following" : "Follow"}</button>
+                ) : null}
+              </header>
+              <p className="status">
+                {viewed.posts.length} posts{social ? ` · ${viewed.followers} followers · ${viewed.following} following` : ""}
+              </p>
+              {viewed.posts.map((post) => <article key={post.id}><h3>{post.title}</h3><p>{post.body}</p></article>)}
+            </>
+          ) : <p className="status">Loading profile…</p>}
+        </section>
+      )}
     </main>
   );
 }
