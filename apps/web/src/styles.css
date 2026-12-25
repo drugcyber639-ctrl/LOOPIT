@@ -28,3 +28,15 @@ article h2, article p, article small { margin-left: 16px; }
   .login { width: 100%; margin-left: 0; justify-content: flex-start; }
   .auth-links { justify-content: flex-start; }
 }
+.tabs { display: flex; gap: 6px; }
+.tabs button { background: transparent; }
+.tabs button[aria-current="true"] { background: #27272a; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px 0; }
+article h3 { margin-left: 16px; }
+.link { background: none; padding: 0; font-size: 18px; }
+.like { margin: 8px 16px 0; background: #27272a; }
+.like[aria-pressed="true"] { background: #be185d; }
+button:disabled { opacity: .6; cursor: default; }
+.search { display: flex; gap: 8px; margin-bottom: 16px; }
+.search input { flex: 1; min-width: 0; }
+.row { display: block; width: 100%; text-align: left; margin-bottom: 8px; background: #18181b; }
