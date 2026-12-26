@@ -27,9 +27,8 @@ export default function CameraScreen() {
     try {
       const result = await camera.current?.recordAsync({ maxDuration: 120 });
       if (result?.uri) {
-        const fileName = result.uri.toLowerCase().endsWith(".mov") ? "loopit-recording.mov" : "loopit-recording.mp4";
-        const mimeType = fileName.endsWith(".mov") ? "video/quicktime" : "video/mp4";
-        router.replace({ pathname: "/editor", params: { uri: result.uri, fileName, mimeType } });
+        const mimeType = result.uri.toLowerCase().endsWith(".mov") ? "video/quicktime" : "video/mp4";
+        router.replace({ pathname: "/editor", params: { uri: result.uri, mimeType } });
       }
     } catch (error) {
       Alert.alert("Recording failed", error instanceof Error ? error.message : "The camera could not record this video.");
