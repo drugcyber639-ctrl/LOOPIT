@@ -1,0 +1,12 @@
+{
+  "name": "LOOPIT preview",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "postCreateCommand": "npm ci",
+  "forwardPorts": [5173],
+  "portsAttributes": { "5173": { "label": "LOOPIT website", "onAutoForward": "openPreview" } },
+  "secrets": {
+    "DATABASE_URL": { "description": "Supabase Session pooler connection string" },
+    "DATABASE_SSL_CA": { "description": "Supabase CA certificate (PEM)" },
+    "SUPABASE_SECRET_KEY": { "description": "Only needed for photo and video uploads" }
+  }
+}

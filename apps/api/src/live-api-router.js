@@ -10,6 +10,7 @@ import {
   setSupabaseSessionCookie, clearSupabaseSessionCookie
 } from "./supabase-session.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
+import { createPost, attachMedia } from "./live-media.js";
 import { countLikes, setLike, setFollow, viewerState, getPublicProfile, search } from "./live-social.js";
 
 export function createLiveApiRouter({
@@ -17,6 +18,7 @@ export function createLiveApiRouter({
   authApi,
   storageApi = null,
   socialEnabled = false,
+  mediaPostsEnabled = false,
   sessionSecret,
   verifyUser,
   secureCookies = process.env.NODE_ENV === "production"
@@ -161,35 +163,55 @@ export function createLiveApiRouter({
     return res.json({ user: _req.user });
   });
 
+  const mediaEnabled = Boolean(storageApi) && mediaPostsEnabled;
+
   if (storageApi) {
     router.post("/media/upload-intents", requireIdentity, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
       try {
         const body = z.object({
-          contentType: z.enum(["video/mp4", "video/webm", "video/quicktime"]),
+          contentType: z.string().max(100),
           fileSize: z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
         }).parse(req.body);
-        const intent = await storageApi.createVideoUploadIntent({
-          authUserId: req.authUser.authUserId,
-          contentType: body.contentType,
-          fileSize: body.fileSize
-        });
+        const input = { authUserId: req.authUser.authUserId, contentType: body.contentType, fileSize: body.fileSize };
+        const intent = body.contentType.startsWith("image/")
+          ? await storageApi.createImageUploadIntent(input)
+          : await storageApi.createVideoUploadIntent(input);
         return res.status(201).json({ upload: intent });
       } catch (error) { return next(error); }
     });
   }
+
+  router.post("/posts", requireIdentity, rateLimit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
+    try {
+      const body = z.object({
+        title: z.string().trim().min(1).max(120),
+        body: z.string().trim().max(2200).default(""),
+        mediaPath: z.string().max(200).optional()
+      }).parse(req.body);
+      let media = null;
+      if (body.mediaPath) {
+        if (!mediaEnabled) return res.status(503).json({ error: "Photo and video posts are not enabled yet." });
+        media = await storageApi.inspectUpload({ authUserId: req.authUser.authUserId, path: body.mediaPath });
+      }
+      const post = await createPost(queryable, { profileId: req.user.id, title: body.title, body: body.body, media });
+      return res.status(201).json({ post });
+    } catch (error) {
+      if (error?.code === "23505") return res.status(409).json({ error: "That upload is already published." });
+      return next(error);
+    }
+  });
 
   router.get("/feed", async (_req, res, next) => {
     try {
       const posts = await listPublishedPosts(queryable, { limit: 50 });
       const likes = socialEnabled ? await countLikes(queryable, posts.map((post) => post.id)) : null;
       return res.json({
-        features: { social: socialEnabled },
-        posts: posts.map((post) => ({
+        features: { social: socialEnabled, media: mediaEnabled },
+        posts: await attachMedia(queryable, mediaEnabled ? storageApi : null, posts.map((post) => ({
           ...post,
           caption: post.body,
-          media_url: null,
           like_count: likes ? likes.get(post.id) || 0 : null
-        }))
+        })))
       });
     } catch (error) { return next(error); }
   });
@@ -207,6 +229,7 @@ export function createLiveApiRouter({
       if (!z.string().uuid().safeParse(req.params.id).success) return res.status(404).json({ error: "Profile not found" });
       const profile = await getPublicProfile(queryable, req.params.id, { follows: socialEnabled });
       if (!profile) return res.status(404).json({ error: "Profile not found" });
+      profile.posts = await attachMedia(queryable, mediaEnabled ? storageApi : null, profile.posts);
       return res.json({ profile });
     } catch (error) { return next(error); }
   });

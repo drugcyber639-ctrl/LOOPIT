@@ -47,17 +47,18 @@ export async function inspectMediaFile(filePath, declaredMimeType) {
   try {
     const header = Buffer.alloc(16);
     const { bytesRead } = await file.read(header, 0, header.length, 0);
-    const bytes = header.subarray(0, bytesRead);
+    return matchesMediaSignature(header.subarray(0, bytesRead), declaredMimeType);
+  } finally {
+    await file.close();
+  }
+}
 
-    const valid =
+export function matchesMediaSignature(bytes, declaredMimeType) {
+  return (
       (declaredMimeType === "image/jpeg" && bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) ||
       (declaredMimeType === "image/png" && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) ||
       (declaredMimeType === "image/webp" && bytes.length >= 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") ||
       ((declaredMimeType === "video/mp4" || declaredMimeType === "video/quicktime") && bytes.length >= 12 && bytes.toString("ascii", 4, 8) === "ftyp") ||
-      (declaredMimeType === "video/webm" && bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])));
-
-    return valid;
-  } finally {
-    await file.close();
-  }
+      (declaredMimeType === "video/webm" && bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])))
+  );
 }

@@ -14,6 +14,7 @@ import { acceptsUploadMime, inspectMediaFile, rateLimit } from "./security.js";
 import { verifyStripeSignature } from "./payments.js";
 import { assertApplicationSchema } from "./schema-guard.js";
 import { assertLiveSchema } from "./live-schema-contract.js";
+import { assertMediaSchema } from "./live-media.js";
 import { createLiveApiRouter } from "./live-api-router.js";
 import { isLiveCapability } from "./live-capabilities.js";
 import { createSupabaseStorageApi } from "./supabase-storage.js";
@@ -41,6 +42,7 @@ const supabaseAuth = config.supabaseAuthEnabled ? createSupabaseAuthApi() : null
 const supabaseStorageEnabled = config.supabaseAuthEnabled && process.env.SUPABASE_MEDIA_PRIVATE_BUCKET_CONFIRMED === "true";
 const supabaseStorage = supabaseStorageEnabled ? createSupabaseStorageApi() : null;
 const socialEnabled = process.env.SOCIAL_FEATURES_ENABLED === "true";
+const mediaPostsEnabled = supabaseStorageEnabled && process.env.MEDIA_POSTS_ENABLED === "true";
 const supabaseTokenResolver = (req) => getSupabaseAccessToken(req);
 const supabaseIdentity = createSupabaseIdentityMiddleware({
   queryable: pool,
@@ -76,6 +78,7 @@ if (config.supabaseAuthEnabled) {
     authApi: supabaseAuth,
     storageApi: supabaseStorage,
     socialEnabled,
+    mediaPostsEnabled,
     sessionSecret: process.env.SUPABASE_SESSION_SECRET
   }));
 }
@@ -1073,6 +1076,7 @@ try {
   const schema = config.supabaseAuthEnabled
     ? await assertLiveSchema(pool)
     : await assertApplicationSchema(pool);
+  if (mediaPostsEnabled) await assertMediaSchema(pool);
   console.info(`Validated ${schema.checkedTables.length} database tables before accepting traffic`);
   server.listen(port, "0.0.0.0", () => console.log(`LOOPIT API listening on http://0.0.0.0:${port}`));
 } catch (error) {

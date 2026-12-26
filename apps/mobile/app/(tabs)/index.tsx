@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
 import { ResizeMode, Video } from "expo-av";
 import { Link } from "expo-router";
 import { api } from "../../lib/api";
@@ -11,6 +11,7 @@ type Post = {
   title: string;
   caption?: string;
   media_url?: string | null;
+  media_type?: "video" | "image" | null;
   created_at: string;
 };
 
@@ -79,7 +80,9 @@ export default function HomeScreen() {
             </View>
           ) : posts.map((post) => (
             <View key={post.id} style={{ marginBottom: 12, padding: 16, backgroundColor: "#18181b", borderRadius: 16 }}>
-              {post.media_url ? (
+              {post.media_url && post.media_type === "image" ? (
+                <Image source={{ uri: post.media_url }} style={{ width: "100%", height: 420, borderRadius: 12 }} resizeMode="contain" />
+              ) : post.media_url ? (
                 <Video source={{ uri: post.media_url }} style={{ width: "100%", height: 420, backgroundColor: "#09090b", borderRadius: 12 }}
                   useNativeControls isLooping resizeMode={ResizeMode.COVER} />
               ) : null}

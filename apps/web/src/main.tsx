@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:4000";
+const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:4000";
 let webRefreshInFlight: Promise<boolean> | null = null;
 
 async function refreshWebSession() {
@@ -32,6 +32,7 @@ type Post = {
   title: string;
   caption?: string;
   media_url?: string | null;
+  media_type?: "video" | "image" | null;
   created_at: string;
 };
 type Profile = { id: string; name: string; email: string; auth_user_id: string };
@@ -41,6 +42,14 @@ type PublicProfile = { id: string; name: string; followers?: number; following?:
 type SearchResults = { users: { id: string; name: string }[]; posts: Post[] };
 
 type AuthMode = "login" | "register" | "recover" | "reset";
+
+function Media({ post }: { post: Post }) {
+  if (!post.media_url) return null;
+  const src = post.media_url.startsWith("/") ? `${API_URL}${post.media_url}` : post.media_url;
+  return post.media_type === "image"
+    ? <img className="media" src={src} alt={post.title} loading="lazy" />
+    : <video className="media" src={src} controls playsInline preload="metadata" />;
+}
 
 function App() {
   const [posts, setPosts] = useState<Post[]>([]);
@@ -58,7 +67,10 @@ function App() {
   const [social, setSocial] = useState(false);
   const [liked, setLiked] = useState<string[]>([]);
   const [followingIds, setFollowingIds] = useState<string[]>([]);
-  const [view, setView] = useState<"home" | "discover" | "profile">("home");
+  const [view, setView] = useState<"home" | "discover" | "profile" | "create">("home");
+  const [mediaEnabled, setMediaEnabled] = useState(false);
+  const [draft, setDraft] = useState<{ title: string; body: string; file: File | null }>({ title: "", body: "", file: null });
+  const [publishStep, setPublishStep] = useState("");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResults | null>(null);
   const [viewed, setViewed] = useState<PublicProfile | null>(null);
@@ -95,6 +107,7 @@ function App() {
       const feed = await request("/api/feed");
       setPosts(feed.posts);
       setSocial(Boolean(feed.features?.social));
+      setMediaEnabled(Boolean(feed.features?.media));
       setFeedState("ready");
       const entries = await Promise.all(feed.posts.map(async (post: Post) => {
         try {
@@ -129,6 +142,36 @@ function App() {
     setStatus("");
     try { setResults(await request(`/api/search?q=${encodeURIComponent(query.trim())}`)); }
     catch (error) { report(error, "Search failed"); }
+  }
+
+  async function publish(event: React.FormEvent) {
+    event.preventDefault();
+    if (publishStep || !draft.title.trim()) return;
+    setStatus("");
+    try {
+      let mediaPath: string | undefined;
+      if (draft.file) {
+        setPublishStep("Uploading…");
+        const { upload } = await request("/api/media/upload-intents", {
+          method: "POST",
+          body: JSON.stringify({ contentType: draft.file.type, fileSize: draft.file.size })
+        });
+        // Direct to private Storage with a one-use URL; no LOOPIT cookies are sent.
+        const sent = await fetch(upload.signedUrl, { method: "PUT", headers: { "Content-Type": draft.file.type }, body: draft.file });
+        if (!sent.ok) throw new Error("The file upload failed. Try again.");
+        mediaPath = upload.path;
+      }
+      setPublishStep("Publishing…");
+      await request("/api/posts", {
+        method: "POST",
+        body: JSON.stringify({ title: draft.title.trim(), body: draft.body.trim(), mediaPath })
+      });
+      setDraft({ title: "", body: "", file: null });
+      setView("home");
+      await loadFeed();
+      setStatus("Published.");
+    } catch (error) { report(error, "Could not publish your post"); }
+    finally { setPublishStep(""); }
   }
 
   async function toggleLike(postId: string) {
@@ -275,6 +318,7 @@ function App() {
         <div className="tabs">
           <button type="button" aria-current={view === "home"} onClick={() => setView("home")}>Home</button>
           <button type="button" aria-current={view === "discover"} onClick={() => setView("discover")}>Discover</button>
+          {profile ? <button type="button" aria-current={view === "create"} onClick={() => setView("create")}>Create</button> : null}
           {profile ? <button type="button" aria-current={view === "profile" && viewed?.id === profile.id} onClick={() => openProfile(profile.id)}>Profile</button> : null}
         </div>
         {profile && mode !== "reset" ? (
@@ -312,7 +356,7 @@ function App() {
             </div>
           ) : posts.map((post) => (
             <article key={post.id}>
-              {post.media_url ? <video src={post.media_url.startsWith("/") ? `${API_URL}${post.media_url}` : post.media_url} controls playsInline /> : null}
+              <Media post={post} />
               <header>
                 <button className="link" onClick={() => openProfile(post.author_id)}>{post.author_name}</button>
                 {social && profile && profile.id !== post.author_id ? (
@@ -341,6 +385,17 @@ function App() {
               </section>
             </article>
           ))}
+        </section>
+      ) : view === "create" && profile ? (
+        <section className="feed">
+          <form className="compose" onSubmit={publish}>
+            <input value={draft.title} onChange={(event) => setDraft((d) => ({ ...d, title: event.target.value }))} placeholder="Title" maxLength={120} required />
+            <textarea value={draft.body} onChange={(event) => setDraft((d) => ({ ...d, body: event.target.value }))} placeholder="Say something" maxLength={2200} rows={4} />
+            {mediaEnabled ? (
+              <input type="file" accept="video/mp4,video/webm,image/jpeg,image/png,image/webp" onChange={(event) => setDraft((d) => ({ ...d, file: event.target.files?.[0] || null }))} />
+            ) : <small>Photo and video uploads are not enabled on this server yet.</small>}
+            <button type="submit" disabled={Boolean(publishStep)}>{publishStep || "Publish"}</button>
+          </form>
         </section>
       ) : view === "discover" ? (
         <section className="feed">
@@ -373,7 +428,7 @@ function App() {
               <p className="status">
                 {viewed.posts.length} posts{social ? ` · ${viewed.followers} followers · ${viewed.following} following` : ""}
               </p>
-              {viewed.posts.map((post) => <article key={post.id}><h3>{post.title}</h3><p>{post.body}</p></article>)}
+              {viewed.posts.map((post) => <article key={post.id}><Media post={post} /><h3>{post.title}</h3><p>{post.body}</p></article>)}
             </>
           ) : <p className="status">Loading profile…</p>}
         </section>
