@@ -197,3 +197,17 @@ test("a separate non-owner API role cannot use the rate-limit table without expl
   client.release();
  }
 });
+
+
+test("startup gate rejects a rate-limit table with row-level security disabled", { skip: !enabled && skipReason }, async () => {
+ await pool.query("ALTER TABLE public.loopit_rate_limit_counters DISABLE ROW LEVEL SECURITY");
+ try {
+  await assert.rejects(
+   () => assertRateLimitSchema(pool),
+   /Row-level security must remain enabled/
+  );
+ } finally {
+  await pool.query("ALTER TABLE public.loopit_rate_limit_counters ENABLE ROW LEVEL SECURITY");
+ }
+ await assertRateLimitSchema(pool);
+});

@@ -62,13 +62,17 @@ export function rateLimit({queryable,hashSecret,windowMs,max,scope}){
 }
 
 export async function assertRateLimitSchema(queryable){
+  await queryable.query(
+    "SELECT identity_hash,scope,window_started_at,expires_at,request_count FROM public.loopit_rate_limit_counters LIMIT 0"
+  );
   const result = await queryable.query(`
     SELECT
       has_table_privilege(current_user, 'public.loopit_rate_limit_counters', 'SELECT') AS can_select,
       has_table_privilege(current_user, 'public.loopit_rate_limit_counters', 'INSERT') AS can_insert,
       has_table_privilege(current_user, 'public.loopit_rate_limit_counters', 'UPDATE') AS can_update,
       has_table_privilege(current_user, 'public.loopit_rate_limit_counters', 'DELETE') AS can_delete,
-      (relation.relowner = role.oid OR role.rolsuper OR role.rolbypassrls) AS bypasses_rls
+      (relation.relowner = role.oid OR role.rolsuper OR role.rolbypassrls) AS bypasses_rls,
+      relation.relrowsecurity AS rls_enabled
     FROM pg_class AS relation
     JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
     JOIN pg_roles AS role ON role.rolname = current_user
@@ -79,9 +83,15 @@ export async function assertRateLimitSchema(queryable){
   const access = result.rows?.[0];
   const missing = ['SELECT', 'INSERT', 'UPDATE', 'DELETE']
     .filter((privilege) => !access?.[`can_${privilege.toLowerCase()}`]);
-  if (!access || missing.length > 0 || !access.bypasses_rls) {
-    const detail = missing.length ? `missing ${missing.join(', ')} privilege(s)` : 'does not own the table or bypass row-level security';
-    throw new Error(`API database role ${detail} on public.loopit_rate_limit_counters`);
+  if (!access) throw new Error("Rate-limit counter table is missing or is not a regular table");
+  if (missing.length > 0) {
+    throw new Error(`API database role is missing ${missing.join(', ')} privilege(s) on public.loopit_rate_limit_counters`);
+  }
+  if (!access.bypasses_rls) {
+    throw new Error("API database role does not own the rate-limit table or bypass row-level security");
+  }
+  if (!access.rls_enabled) {
+    throw new Error("Row-level security must remain enabled on public.loopit_rate_limit_counters");
   }
 }
 export async function cleanupExpiredRateLimits(queryable,{batchSize=5000}={}){
