@@ -4,7 +4,7 @@ import pg from "pg";
 import test, { after, before } from "node:test";
 import express from "express";
 import { createServer } from "node:http";
-import { assertRateLimitSchema, cleanupExpiredRateLimits, hashRateLimitIdentity, rateLimit } from "../src/security.js";
+import { assertRateLimitSchema, cleanupExpiredRateLimits, consumeRateLimit, hashRateLimitIdentity, rateLimit } from "../src/security.js";
 
 const databaseUrl=process.env.MIGRATION_TEST_DATABASE_URL;
 const parsedUrl=databaseUrl?new URL(databaseUrl):null;
@@ -62,6 +62,26 @@ test("two API instances share the same PostgreSQL rate-limit counter",{skip:!ena
   const blocked=await get(a,{user:"shared-user"});
   assert.equal(blocked.status,429);assert.ok(Number(blocked.headers.get("retry-after"))>=1);
  }finally{await Promise.all([a.close(),b.close()]);}
+});
+
+test("socket event counters are shared across independent API database pools", { skip: !enabled && skipReason }, async () => {
+  const a = new pg.Pool({ connectionString: instanceDatabaseUrl, max: 2 });
+  const b = new pg.Pool({ connectionString: instanceDatabaseUrl, max: 2 });
+  try {
+    const first = await consumeRateLimit({
+      queryable: a, hashSecret, identity: "user:socket-shared-user",
+      scope: "socket:events", windowMs: 60_000, max: 1
+    });
+    const second = await consumeRateLimit({
+      queryable: b, hashSecret, identity: "user:socket-shared-user",
+      scope: "socket:events", windowMs: 60_000, max: 1
+    });
+    assert.equal(first.allowed, true);
+    assert.equal(second.allowed, false);
+    assert.ok(second.retryAfter >= 1);
+  } finally {
+    await Promise.all([a.end(), b.end()]);
+  }
 });
 
 test("different authenticated users receive independent counters",{skip:!enabled&&skipReason},async()=>{

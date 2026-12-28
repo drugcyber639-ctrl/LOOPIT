@@ -26,32 +26,41 @@ function getScope(req,scope){
  const route=typeof req.route?.path==="string"?req.route.path:(req.path||"/");
  return `${req.method||"ALL"}:${req.baseUrl||""}${route}`;
 }
+export async function consumeRateLimit({queryable,hashSecret,identity,scope,windowMs,max}){
+ if(!queryable||typeof queryable.query!=="function")throw new Error("PostgreSQL queryable is required for shared rate limiting");
+ if(!Number.isSafeInteger(windowMs)||windowMs<1||!Number.isSafeInteger(max)||max<1||max>2_000_000_000)throw new Error("Rate-limit window and maximum must be valid positive integers");
+ if(typeof hashSecret!=="string"||hashSecret.length<32)throw new Error("Rate-limit hashing requires a server secret of at least 32 characters");
+ if(typeof scope!=="string"||!scope||scope.length>160)throw new Error("Rate-limit scope must contain between 1 and 160 characters");
+ const identityHash=hashRateLimitIdentity(identity,hashSecret);
+ const result=await queryable.query(RATE_LIMIT_UPSERT,[identityHash,scope,windowMs,max]);
+ const row=result.rows?.[0];
+ if(!row)throw new Error("Missing rate-limit result");
+ const allowed=row.request_count<=max;
+ const retryAfter=allowed?0:Math.max(1,Math.ceil((new Date(row.expires_at).getTime()-Date.now())/1000));
+ return{allowed,retryAfter};
+}
+
 export function rateLimit({queryable,hashSecret,windowMs,max,scope}){
  if(!queryable||typeof queryable.query!=="function")throw new Error("PostgreSQL queryable is required for shared rate limiting");
  if(!Number.isSafeInteger(windowMs)||windowMs<1||!Number.isSafeInteger(max)||max<1||max>2_000_000_000)throw new Error("Rate-limit window and maximum must be valid positive integers");
  if(typeof hashSecret!=="string"||hashSecret.length<32)throw new Error("Rate-limit hashing requires a server secret of at least 32 characters");
  if(scope!==undefined&&(typeof scope!=="string"||!scope||scope.length>160))throw new Error("Rate-limit scope must contain between 1 and 160 characters");
  return async(req,res,next)=>{
-  let row;
+  let outcome;
   try{
-   const identityHash=hashRateLimitIdentity(getRequestIdentity(req),hashSecret);
-   const rateLimitScope=getScope(req,scope);
-   if(!rateLimitScope||rateLimitScope.length>160)throw new Error("Invalid rate-limit scope");
-   const result=await queryable.query(RATE_LIMIT_UPSERT,[identityHash,rateLimitScope,windowMs,max]);
-   row=result.rows?.[0];
-   if(!row)throw new Error("Missing rate-limit result");
+   outcome=await consumeRateLimit({queryable,hashSecret,identity:getRequestIdentity(req),scope:getScope(req,scope),windowMs,max});
   }catch{
    res.setHeader("Retry-After","5");
    return res.status(503).json({code:"RATE_LIMIT_UNAVAILABLE",error:"Request protection is temporarily unavailable. Please retry shortly."});
   }
-  if(row.request_count>max){
-   const retry=Math.max(1,Math.ceil((new Date(row.expires_at).getTime()-Date.now())/1000));
-   res.setHeader("Retry-After",String(retry));
+  if(!outcome.allowed){
+   res.setHeader("Retry-After",String(outcome.retryAfter));
    return res.status(429).json({code:"RATE_LIMIT_EXCEEDED",error:"Too many requests; try again later."});
   }
   return next();
  };
 }
+
 export async function assertRateLimitSchema(queryable){
  await queryable.query("SELECT identity_hash,scope,window_started_at,expires_at,request_count FROM public.loopit_rate_limit_counters LIMIT 0");
 }

@@ -10,7 +10,7 @@ import { Server as SocketServer } from "socket.io";
 import { pool } from "./db.js";
 import { optionalAuth, requireAdmin, requireAuth, signToken, verifyToken } from "./auth.js";
 import { config, validateConfig } from "./config.js";
-import { acceptsUploadMime, inspectMediaFile, rateLimit, assertRateLimitSchema, startRateLimitCleanup } from "./security.js";
+import { acceptsUploadMime, inspectMediaFile, rateLimit, consumeRateLimit, assertRateLimitSchema, startRateLimitCleanup } from "./security.js";
 import { verifyStripeSignature } from "./payments.js";
 import { assertApplicationSchema } from "./schema-guard.js";
 import { assertLiveSchema } from "./live-schema-contract.js";
@@ -958,20 +958,27 @@ io.use((socket, next) => {
 });
 
 io.on("connection", (socket) => {
-  let eventWindowStartedAt = Date.now();
-  let eventCount = 0;
-  const isSocketRateLimited = () => {
-    const now = Date.now();
-    if (now - eventWindowStartedAt >= 60_000) {
-      eventWindowStartedAt = now;
-      eventCount = 0;
+  const consumeSocketQuota = async () => {
+    try {
+      return await consumeRateLimit({
+        queryable: pool,
+        hashSecret: rateLimitHashSecret,
+        identity: `user:${socket.data.userId}`,
+        scope: "socket:events",
+        windowMs: 60_000,
+        max: 40
+      });
+    } catch {
+      return { allowed: false, retryAfter: 5, unavailable: true };
     }
-    eventCount += 1;
-    return eventCount > 40;
   };
   socket.on("join:conversation", async (conversationId, acknowledge) => {
     const reply = typeof acknowledge === "function" ? acknowledge : () => {};
-    if (isSocketRateLimited()) return reply({ error: "Too many events; try again later" });
+    const quota = await consumeSocketQuota();
+    if (!quota.allowed) return reply({
+      error: quota.unavailable ? "Realtime request protection is temporarily unavailable" : "Too many events; try again later",
+      retryAfter: quota.retryAfter
+    });
     try {
       const parsed = z.string().uuid().safeParse(conversationId);
       if (!parsed.success) return reply({ error: "Invalid conversation id" });
@@ -989,7 +996,11 @@ io.on("connection", (socket) => {
   });
   socket.on("message", async (payload, acknowledge) => {
     const reply = typeof acknowledge === "function" ? acknowledge : () => {};
-    if (isSocketRateLimited()) return reply({ error: "Too many events; try again later" });
+    const quota = await consumeSocketQuota();
+    if (!quota.allowed) return reply({
+      error: quota.unavailable ? "Realtime request protection is temporarily unavailable" : "Too many events; try again later",
+      retryAfter: quota.retryAfter
+    });
     try {
       const body = z.object({
         conversationId: z.string().uuid(),
