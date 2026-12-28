@@ -62,6 +62,21 @@ test("authenticated rate limits are isolated per user rather than shared by IP",
   assert.deepEqual(outcomes, [200, 200, 429]);
 });
 
+test("pre-auth API limits isolate bearer sessions sharing the same client IP", () => {
+  const middleware = rateLimit({ windowMs: 60_000, max: 1 });
+  const outcomes = [];
+  const invoke = (token, ip = "127.0.0.1") => {
+    let statusCode = 200;
+    middleware({ ip, baseUrl: "/api", path: "/feed", headers: { authorization: `Bearer ${token}` } },
+      { setHeader() {}, status(code) { statusCode = code; return this; }, json() { return this; } }, () => {});
+    outcomes.push(statusCode);
+  };
+  invoke("user-a-session-token");
+  invoke("user-b-session-token");
+  invoke("user-a-session-token", "10.0.0.2");
+  assert.deepEqual(outcomes, [200, 200, 429]);
+});
+
 test("Stripe webhook signature rejects tampering and stale timestamps", () => {
   const secret = "whsec-local-test-secret";
   const payload = Buffer.from('{"id":"evt_local"}');

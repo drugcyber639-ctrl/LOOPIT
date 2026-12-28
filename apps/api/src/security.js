@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 
 const uploadMimeTypes = new Set([
   "image/jpeg",
@@ -23,7 +24,13 @@ export function rateLimit({ windowMs, max }) {
     }
 
     const identity = req.authUser?.authUserId || req.user?.id;
-    const subject = identity ? `user:${identity}` : `ip:${req.ip}`;
+    const bearer = typeof req.headers?.authorization === "string" && req.headers.authorization.startsWith("Bearer ")
+      ? req.headers.authorization.slice(7) : null;
+    const cookie = typeof req.headers?.cookie === "string"
+      ? req.headers.cookie.match(/(?:^|;\\s*)loopit_session=([^;]+)/)?.[1] : null;
+    const credential = bearer || cookie;
+    const credentialId = credential ? createHash("sha256").update(credential).digest("hex") : null;
+    const subject = identity ? `user:${identity}` : credentialId ? `session:${credentialId}` : `ip:${req.ip}`;
     const key = `${subject}:${req.baseUrl}${req.path}`;
     const current = windows.get(key);
     if (!current || now - current.startedAt >= windowMs) {
