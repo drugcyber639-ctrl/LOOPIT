@@ -9,7 +9,7 @@ on:
       - phase2/security-supabase-foundation
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: loopit-ci-${{ github.ref }}
@@ -39,6 +39,8 @@ jobs:
     steps:
       - name: Check out authorized branch
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Set up Node.js 22
         uses: actions/setup-node@v5
         with:

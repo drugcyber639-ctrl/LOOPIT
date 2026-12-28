@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import express from "express";
 import { createServer } from "node:http";
 import { createLiveApiRouter } from "../src/live-api-router.js";
+import { SupabaseStorageError } from "../src/supabase-storage.js";
 
 const authUserId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
 const profileId = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
 
-async function withServer(storageApi, verifyUser) {
+async function withServer(storageApi, verifyUser, mediaUploadsEnabled = true) {
   const app = express();
   app.use(express.json());
   app.use("/api", createLiveApiRouter({
@@ -20,6 +21,8 @@ async function withServer(storageApi, verifyUser) {
     },
     authApi: {},
     storageApi,
+    mediaPostsEnabled: true,
+    mediaUploadsEnabled,
     sessionSecret: "a-test-session-secret-that-is-long-enough",
     verifyUser
   }));
@@ -90,5 +93,55 @@ test("upload intent route does not accept client-supplied owner IDs", async () =
     });
     assert.equal(response.status, 201);
     assert.equal(requested.authUserId, authUserId);
+  } finally { await server.close(); }
+});
+
+
+test("upload intent endpoint is completely disabled by the media upload feature switch", async () => {
+  let called = false;
+  const server = await withServer({ async createVideoUploadIntent() { called = true; } }, async () => ({ authUserId }), false);
+  try {
+    const response = await fetch(`${server.url}/api/media/upload-intents`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contentType: "video/mp4", fileSize: 512 })
+    });
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).error, /uploads are temporarily disabled/i);
+    assert.equal(called, false);
+  } finally { await server.close(); }
+});
+
+test("Storage upload errors retain safe client-facing status and message", async () => {
+  const server = await withServer({ async createVideoUploadIntent() {
+    throw new SupabaseStorageError("MEDIA_FILE_TOO_LARGE", "The selected file exceeds the upload limit.", 413);
+  } }, async () => ({ authUserId, email: "member@example.test" }));
+  try {
+    const response = await fetch(`${server.url}/api/media/upload-intents`, {
+      method: "POST", headers: { Authorization: "Bearer verified-session-token-1234567890", "Content-Type": "application/json" },
+      body: JSON.stringify({ contentType: "video/mp4", fileSize: 512 })
+    });
+    assert.equal(response.status, 413);
+    const body = await response.json();
+    assert.equal(body.code, "MEDIA_FILE_TOO_LARGE");
+    assert.equal(body.error, "The selected file exceeds the upload limit.");
+  } finally { await server.close(); }
+});
+
+test("authentication callback endpoint only confirms a server-verified identity", async () => {
+  const server = await withServer(null, async (token) => {
+    assert.equal(token, "verified-session-token-1234567890");
+    return { authUserId, email: "member@example.test", emailConfirmedAt: "2026-12-19T00:00:00Z" };
+  });
+  try {
+    const response = await fetch(`${server.url}/api/auth/verify-callback`, {
+      method: "POST", headers: { Authorization: "Bearer verified-session-token-1234567890", "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "signup" })
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { verified: true, type: "signup" });
+    const invalid = await fetch(`${server.url}/api/auth/verify-callback`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "signup" })
+    });
+    assert.equal(invalid.status, 401);
   } finally { await server.close(); }
 });

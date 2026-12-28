@@ -1,6 +1,7 @@
 import express from "express";
 import { z } from "zod";
 import { rateLimit } from "./security.js";
+import { SupabaseStorageError } from "./supabase-storage.js";
 import {
   createSupabaseIdentityMiddleware, bootstrapApplicationProfile,
   LegacyProfileClaimRequiredError
@@ -19,6 +20,7 @@ export function createLiveApiRouter({
   storageApi = null,
   socialEnabled = false,
   mediaPostsEnabled = false,
+  mediaUploadsEnabled = false,
   sessionSecret,
   verifyUser,
   secureCookies = process.env.NODE_ENV === "production"
@@ -163,10 +165,18 @@ export function createLiveApiRouter({
     return res.json({ user: _req.user });
   });
 
-  const mediaEnabled = Boolean(storageApi) && mediaPostsEnabled;
+  router.post("/auth/verify-callback", requireBootstrapIdentity, (req, res) => {
+    const body = z.object({ type: z.enum(["signup", "recovery", "email_change"]) }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ verified: false, error: "Invalid authentication callback." });
+    return res.json({ verified: true, type: body.data.type });
+  });
 
-  if (storageApi) {
-    router.post("/media/upload-intents", requireIdentity, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+  const mediaEnabled = Boolean(storageApi) && mediaPostsEnabled && mediaUploadsEnabled;
+
+  router.post("/media/upload-intents", (req, res, next) => {
+    if (!mediaEnabled) return res.status(503).json({ error: "Photo and video uploads are temporarily disabled." });
+    return requireIdentity(req, res, next);
+  }, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
       try {
         const body = z.object({
           contentType: z.string().max(100),
@@ -177,9 +187,11 @@ export function createLiveApiRouter({
           ? await storageApi.createImageUploadIntent(input)
           : await storageApi.createVideoUploadIntent(input);
         return res.status(201).json({ upload: intent });
-      } catch (error) { return next(error); }
-    });
-  }
+      } catch (error) {
+        if (error instanceof SupabaseStorageError) return res.status(error.status).json({ error: error.message, code: error.code });
+        return next(error);
+      }
+  });
 
   router.post("/posts", requireIdentity, rateLimit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
     try {
@@ -197,6 +209,7 @@ export function createLiveApiRouter({
       return res.status(201).json({ post });
     } catch (error) {
       if (error?.code === "23505") return res.status(409).json({ error: "That upload is already published." });
+      if (error instanceof SupabaseStorageError) return res.status(error.status).json({ error: error.message, code: error.code });
       return next(error);
     }
   });

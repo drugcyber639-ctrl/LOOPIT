@@ -38,7 +38,6 @@ if (env.SUPABASE_SECRET_KEY) {
   env.SUPABASE_MEDIA_MAX_FILE_BYTES ||= "157286400";
   env.SUPABASE_IMAGE_BUCKET ||= "post-media-private";
   env.SUPABASE_IMAGE_MAX_FILE_BYTES ||= "26214400";
-  env.SUPABASE_MEDIA_PRIVATE_BUCKET_CONFIRMED ||= "true";
 }
 
 const children = ["dev", "dev:web"].map((script) => spawn("npm", ["run", script], { env, stdio: "inherit" }));

@@ -47,6 +47,21 @@ test("rate limit rejects requests beyond its window quota", () => {
   assert.equal(statusCode, 429);
 });
 
+test("authenticated rate limits are isolated per user rather than shared by IP", () => {
+  const middleware = rateLimit({ windowMs: 60_000, max: 1 });
+  const makeRequest = (authUserId, ip = "127.0.0.1") => ({ ip, baseUrl: "/api", path: "/write", authUser: { authUserId } });
+  const outcomes = [];
+  const invoke = (req) => {
+    let statusCode = 200;
+    middleware(req, { setHeader() {}, status(code) { statusCode = code; return this; }, json() { return this; } }, () => {});
+    outcomes.push(statusCode);
+  };
+  invoke(makeRequest("user-a"));
+  invoke(makeRequest("user-b"));
+  invoke(makeRequest("user-a", "10.0.0.2"));
+  assert.deepEqual(outcomes, [200, 200, 429]);
+});
+
 test("Stripe webhook signature rejects tampering and stale timestamps", () => {
   const secret = "whsec-local-test-secret";
   const payload = Buffer.from('{"id":"evt_local"}');

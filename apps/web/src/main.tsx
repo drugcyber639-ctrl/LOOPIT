@@ -219,19 +219,41 @@ function App() {
   }
 
   useEffect(() => {
-    if (window.location.pathname === "/auth/callback") {
-      const callback = new URLSearchParams(window.location.hash.slice(1));
-      if (callback.get("type") === "recovery" && callback.get("access_token")) {
-        setRecoveryToken(callback.get("access_token") || "");
-        setProfile(null);
-        setMode("reset");
-        setStatus("Choose a new password to finish account recovery.");
-      } else {
-        setStatus("Email verification completed. Sign in to continue.");
+    void (async () => {
+      if (window.location.pathname === "/auth/callback") {
+        const callback = new URLSearchParams(window.location.hash.slice(1));
+        const query = new URLSearchParams(window.location.search);
+        const providerError = query.get("error_description") || query.get("error") || callback.get("error_description") || callback.get("error");
+        const accessToken = callback.get("access_token");
+        const callbackType = callback.get("type");
+        window.history.replaceState(null, "", window.location.pathname);
+        if (providerError || !accessToken || !["signup", "recovery", "email_change"].includes(callbackType || "")) {
+          setStatus(providerError ? "This authentication link is invalid or has expired. Request a new link and try again." : "The authentication link is incomplete or invalid. Request a new link and try again.");
+        } else {
+          try {
+            await request("/api/auth/verify-callback", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${accessToken}` },
+              body: JSON.stringify({ type: callbackType })
+            });
+            if (callbackType === "recovery") {
+              setRecoveryToken(accessToken);
+              setProfile(null);
+              setMode("reset");
+              setStatus("Choose a new password to finish account recovery.");
+            } else {
+              setStatus("Email verified. Sign in to continue.");
+            }
+          } catch {
+            setRecoveryToken("");
+            setMode("login");
+            setStatus("This authentication link is invalid or has expired. Request a new link and try again.");
+          }
+        }
       }
-    }
-    void loadFeed();
-    void request("/api/me").then((data) => setProfile(data.user)).catch(() => setProfile(null));
+      void loadFeed();
+      void request("/api/me").then((data) => setProfile(data.user)).catch(() => setProfile(null));
+    })();
   }, []);
 
   async function submitAuth(event: React.FormEvent) {

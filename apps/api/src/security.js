@@ -22,7 +22,9 @@ export function rateLimit({ windowMs, max }) {
       lastCleanup = now;
     }
 
-    const key = `${req.ip}:${req.baseUrl}${req.path}`;
+    const identity = req.authUser?.authUserId || req.user?.id;
+    const subject = identity ? `user:${identity}` : `ip:${req.ip}`;
+    const key = `${subject}:${req.baseUrl}${req.path}`;
     const current = windows.get(key);
     if (!current || now - current.startedAt >= windowMs) {
       windows.set(key, { startedAt: now, count: 1 });

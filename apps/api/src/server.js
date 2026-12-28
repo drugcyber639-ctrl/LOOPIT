@@ -17,7 +17,7 @@ import { assertLiveSchema } from "./live-schema-contract.js";
 import { assertMediaSchema } from "./live-media.js";
 import { createLiveApiRouter } from "./live-api-router.js";
 import { isLiveCapability } from "./live-capabilities.js";
-import { createSupabaseStorageApi } from "./supabase-storage.js";
+import { createSupabaseStorageApi, SupabaseStorageError } from "./supabase-storage.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
 import {
   createSupabaseIdentityMiddleware, verifySupabaseAccessToken,
@@ -43,6 +43,7 @@ const supabaseStorageEnabled = config.supabaseAuthEnabled && process.env.SUPABAS
 const supabaseStorage = supabaseStorageEnabled ? createSupabaseStorageApi() : null;
 const socialEnabled = process.env.SOCIAL_FEATURES_ENABLED === "true";
 const mediaPostsEnabled = supabaseStorageEnabled && process.env.MEDIA_POSTS_ENABLED === "true";
+const mediaUploadsEnabled = process.env.MEDIA_UPLOADS_ENABLED === "true";
 const supabaseTokenResolver = (req) => getSupabaseAccessToken(req);
 const supabaseIdentity = createSupabaseIdentityMiddleware({
   queryable: pool,
@@ -79,6 +80,7 @@ if (config.supabaseAuthEnabled) {
     storageApi: supabaseStorage,
     socialEnabled,
     mediaPostsEnabled,
+    mediaUploadsEnabled,
     sessionSecret: process.env.SUPABASE_SESSION_SECRET
   }));
 }
@@ -1058,6 +1060,9 @@ app.get("/api/admin/stats", requireAuth, requireAdmin, async (_req, res, next) =
 });
 
 app.use((error, _req, res, _next) => {
+  if (error instanceof SupabaseStorageError) {
+    return res.status(error.status).json({ error: error.message, code: error.code });
+  }
   if (error instanceof SupabaseIdentityError || error instanceof SupabaseAuthApiError) {
     return res.status(error.status).json({ error: error.message, code: error.code });
   }
