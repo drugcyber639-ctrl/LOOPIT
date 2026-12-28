@@ -14,7 +14,7 @@ export function isLiveCapability(method, path, { storage = false, social = false
   if (method === "POST") {
     if ([
       "/auth/register", "/auth/login", "/auth/logout", "/auth/recover",
-      "/auth/refresh", "/auth/bootstrap", "/auth/password", "/posts"
+      "/auth/refresh", "/auth/bootstrap", "/auth/password", "/auth/verify-callback", "/posts"
     ].includes(path)) return true;
     if (storage && path === "/media/upload-intents") return true;
     if (social && (like.test(path) || follow.test(path))) return true;
