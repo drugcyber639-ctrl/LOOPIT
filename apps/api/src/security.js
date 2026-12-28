@@ -27,7 +27,7 @@ export function rateLimit({ windowMs, max }) {
     const bearer = typeof req.headers?.authorization === "string" && req.headers.authorization.startsWith("Bearer ")
       ? req.headers.authorization.slice(7) : null;
     const cookie = typeof req.headers?.cookie === "string"
-      ? req.headers.cookie.match(/(?:^|;\\s*)loopit_session=([^;]+)/)?.[1] : null;
+      ? req.headers.cookie.match(/(?:^|;\s*)loopit_session=([^;]+)/)?.[1] : null;
     const credential = bearer || cookie;
     const credentialId = credential ? createHash("sha256").update(credential).digest("hex") : null;
     const subject = identity ? `user:${identity}` : credentialId ? `session:${credentialId}` : `ip:${req.ip}`;
