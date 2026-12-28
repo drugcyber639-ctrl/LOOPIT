@@ -16,7 +16,7 @@ Each limited request runs one parameterized PostgreSQL `INSERT ... ON CONFLICT .
 
 Authenticated routes use the verified stable Auth/profile subject, not access tokens or cookies, so opening another session does not reset an account quota. Anonymous and pre-auth requests use client IP. Both are HMACed with `RATE_LIMIT_HASH_SECRET`, falling back to the existing Supabase session secret or legacy JWT secret. Every API instance must use the exact same effective secret. Changing this key creates a new digest namespace and effectively resets existing quotas; a rolling rotation can temporarily split counters between old-key and new-key instances. Rotate all instances together during an approved quota-reset window, or design and test a separate dual-key transition before rotating.
 
-Exceeded quotas return HTTP 429 and a positive `Retry-After`. PostgreSQL failures or a missing table fail closed with HTTP 503 and `Retry-After: 5`. API startup checks that the table exists before accepting traffic.
+Exceeded quotas return HTTP 429 and a positive `Retry-After`. PostgreSQL failures or a missing table fail closed with HTTP 503 and `Retry-After: 5`. API startup checks the required columns, table privileges, ownership / RLS-bypass capability, and enabled RLS before accepting traffic.
 
 ## Cleanup and expected load
 
@@ -28,8 +28,8 @@ The coarse global limit is 600 requests/minute/IP and auth group limit is 10/min
 
 ## Safe application procedure
 
-- This change adds code and migration files only. No database connection or migration was run during implementation.
-- Integration tests apply migration 004 only to a uniquely named disposable local PostgreSQL database created from `MIGRATION_TEST_DATABASE_URL`; non-loopback hosts are rejected.
+- This change adds code and migration files only. No live Supabase connection or migration was used.
+- Integration tests apply migration 004 only to uniquely named disposable local PostgreSQL databases created from `MIGRATION_TEST_DATABASE_URL`; non-loopback hosts are rejected.
 - The migration runner normally processes every pending migration in lexical filename order. If 003 and 004 are both pending, an unfiltered `npm run migrate` attempts 003 first and then 004; it is not a 004-only procedure.
 - For a separately approved 004-only operation, use the exact allowlist: `MIGRATION_FILES=004_shared_rate_limits.sql npm run migrate -w apps/api`. The runner validates the filename and processes only that selected migration; it leaves a pending 003 untouched. Do not omit `MIGRATION_FILES` when the intention is to apply 004 independently. The allowlist is not approval to run it against any environment.
 - Apply 004 using the same `DATABASE_URL` role that the API will use, so that role owns the new table and bypasses its RLS. If a different migration role is used, stop and review the required ownership / `BYPASSRLS` and table privileges before starting the API. Do not grant access to `anon`, `authenticated`, or `PUBLIC`.
