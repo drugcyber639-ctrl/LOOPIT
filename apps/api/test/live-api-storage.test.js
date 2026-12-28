@@ -4,6 +4,7 @@ import express from "express";
 import { createServer } from "node:http";
 import { createLiveApiRouter } from "../src/live-api-router.js";
 import { SupabaseStorageError } from "../src/supabase-storage.js";
+import { SupabaseIdentityError } from "../src/supabase-identity.js";
 
 const authUserId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
 const profileId = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
@@ -143,5 +144,23 @@ test("authentication callback endpoint only confirms a server-verified identity"
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "signup" })
     });
     assert.equal(invalid.status, 401);
+  } finally { await server.close(); }
+});
+
+
+test("expired or invalid confirmation tokens never verify successfully", async () => {
+  const server = await withServer(null, async () => {
+    throw new SupabaseIdentityError("INVALID_TOKEN", "Invalid or expired session.", 401);
+  });
+  try {
+    const response = await fetch(`${server.url}/api/auth/verify-callback`, {
+      method: "POST",
+      headers: { Authorization: "Bearer expired-session-token-1234567890", "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "signup" })
+    });
+    assert.equal(response.status, 401);
+    const body = await response.json();
+    assert.equal(body.code, "INVALID_TOKEN");
+    assert.equal(body.verified, undefined);
   } finally { await server.close(); }
 });
