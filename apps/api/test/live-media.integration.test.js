@@ -79,7 +79,7 @@ test("publishes text and video posts against PostgreSQL", { skip: !url }, async 
   const app = express();
   app.use(express.json());
   app.use("/api", createLiveApiRouter({
-    queryable: pool, authApi: {}, storageApi: fakeStorage(), mediaPostsEnabled: true,
+    queryable: pool, authApi: {}, storageApi: fakeStorage(), mediaPostsEnabled: true, mediaUploadsEnabled: true,
     sessionSecret: "a-test-session-secret-that-is-long-enough",
     verifyUser: async () => ({ authUserId: auth, email: "me@example.test", emailConfirmedAt: "2026-12-19T00:00:00Z" })
   }));
