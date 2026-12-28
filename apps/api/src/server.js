@@ -10,13 +10,14 @@ import { Server as SocketServer } from "socket.io";
 import { pool } from "./db.js";
 import { optionalAuth, requireAdmin, requireAuth, signToken, verifyToken } from "./auth.js";
 import { config, validateConfig } from "./config.js";
-import { acceptsUploadMime, inspectMediaFile, rateLimit } from "./security.js";
+import { acceptsUploadMime, inspectMediaFile, rateLimit, consumeRateLimit, assertRateLimitSchema, startRateLimitCleanup } from "./security.js";
 import { verifyStripeSignature } from "./payments.js";
 import { assertApplicationSchema } from "./schema-guard.js";
 import { assertLiveSchema } from "./live-schema-contract.js";
+import { assertMediaSchema } from "./live-media.js";
 import { createLiveApiRouter } from "./live-api-router.js";
 import { isLiveCapability } from "./live-capabilities.js";
-import { createSupabaseStorageApi } from "./supabase-storage.js";
+import { createSupabaseStorageApi, SupabaseStorageError } from "./supabase-storage.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
 import {
   createSupabaseIdentityMiddleware, verifySupabaseAccessToken,
@@ -30,6 +31,8 @@ import {
 
 validateConfig();
 const app = express();
+const rateLimitHashSecret = process.env.RATE_LIMIT_HASH_SECRET || process.env.SUPABASE_SESSION_SECRET || config.jwtSecret;
+const limit = (options) => rateLimit({ queryable: pool, hashSecret: rateLimitHashSecret, ...options });
 const server = http.createServer(app);
 const allowedOrigins = (process.env.WEB_ORIGIN || "http://localhost:5173").split(",").map((origin) => origin.trim());
 const corsOrigin = (origin, callback) => {
@@ -41,6 +44,8 @@ const supabaseAuth = config.supabaseAuthEnabled ? createSupabaseAuthApi() : null
 const supabaseStorageEnabled = config.supabaseAuthEnabled && process.env.SUPABASE_MEDIA_PRIVATE_BUCKET_CONFIRMED === "true";
 const supabaseStorage = supabaseStorageEnabled ? createSupabaseStorageApi() : null;
 const socialEnabled = process.env.SOCIAL_FEATURES_ENABLED === "true";
+const mediaPostsEnabled = supabaseStorageEnabled && process.env.MEDIA_POSTS_ENABLED === "true";
+const mediaUploadsEnabled = process.env.MEDIA_UPLOADS_ENABLED === "true";
 const supabaseTokenResolver = (req) => getSupabaseAccessToken(req);
 const supabaseIdentity = createSupabaseIdentityMiddleware({
   queryable: pool,
@@ -58,10 +63,11 @@ const requireLiveSupabaseBootstrapIdentity = (req, res, next) =>
 
 app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(cors({ origin: corsOrigin, credentials: true }));
-app.use("/api", rateLimit({ windowMs: 60_000, max: 120 }));
-app.use("/api/auth", rateLimit({ windowMs: 60_000, max: 10 }));
 app.use("/api/payments/stripe/webhook", express.raw({ type: "application/json", limit: "1mb" }));
 app.use(express.json({ limit: "2mb" }));
+// Coarse anonymous/IP protection; authenticated routes add stable user-ID quotas.
+app.use("/api", limit({ windowMs: 60_000, max: 600, scope: "api:global" }));
+app.use("/api/auth", limit({ windowMs: 60_000, max: 10, scope: "api:auth" }));
 
 if (config.supabaseAuthEnabled) {
   app.use("/api", (req, res, next) => {
@@ -76,6 +82,8 @@ if (config.supabaseAuthEnabled) {
     authApi: supabaseAuth,
     storageApi: supabaseStorage,
     socialEnabled,
+    mediaPostsEnabled,
+    mediaUploadsEnabled,
     sessionSecret: process.env.SUPABASE_SESSION_SECRET
   }));
 }
@@ -373,7 +381,7 @@ app.get("/api/posts/:id/comments", async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-app.post("/api/posts/:id/comments", requireLiveSupabaseIdentity, rateLimit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
+app.post("/api/posts/:id/comments", requireLiveSupabaseIdentity, limit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
   if (!config.supabaseAuthEnabled) return next();
   try {
     const body = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
@@ -387,7 +395,7 @@ app.post("/api/posts/:id/comments", requireLiveSupabaseIdentity, rateLimit({ win
   } catch (error) { return next(error); }
 });
 
-app.post("/api/payments/checkout", requireAuth, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+app.post("/api/payments/checkout", requireAuth, limit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
   try {
     const body = z.object({
       packageId: z.string().regex(/^[a-z0-9_-]{1,40}$/),
@@ -455,7 +463,7 @@ app.get("/api/me", requireAuth, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-app.patch("/api/me", requireAuth, rateLimit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
+app.patch("/api/me", requireAuth, limit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
   try {
     const body = z.object({
       displayName: z.string().trim().min(1).max(80).optional(),
@@ -517,7 +525,7 @@ app.get("/api/feed", optionalAuth, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-app.post("/api/upload", requireAuth, rateLimit({ windowMs: 60_000, max: 5 }), upload.single("media"), async (req, res, next) => {
+app.post("/api/upload", requireAuth, limit({ windowMs: 60_000, max: 5 }), upload.single("media"), async (req, res, next) => {
   if (!req.file) return res.status(400).json({ error: "Media file required" });
   try {
     if (!await inspectMediaFile(req.file.path, req.file.mimetype)) {
@@ -586,7 +594,7 @@ app.get("/api/posts/:id/comments", async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-app.get("/api/search", rateLimit({ windowMs: 60_000, max: 30 }), async (req, res, next) => {
+app.get("/api/search", limit({ windowMs: 60_000, max: 30 }), async (req, res, next) => {
   try {
     const query = z.string().trim().min(2).max(40).safeParse(req.query.q);
     if (!query.success) return res.status(400).json({ error: "Search query must be 2–40 characters" });
@@ -601,7 +609,7 @@ app.get("/api/search", rateLimit({ windowMs: 60_000, max: 30 }), async (req, res
   } catch (error) { return next(error); }
 });
 
-app.post("/api/posts/:id/comments", requireAuth, rateLimit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
+app.post("/api/posts/:id/comments", requireAuth, limit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
   try {
     const postId = z.string().uuid().safeParse(req.params.id);
     const body = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
@@ -623,7 +631,7 @@ app.post("/api/posts/:id/comments", requireAuth, rateLimit({ windowMs: 60_000, m
   } catch (error) { return next(error); }
 });
 
-app.post("/api/posts/:id/like", requireAuth, rateLimit({ windowMs: 60_000, max: 60 }), async (req, res, next) => {
+app.post("/api/posts/:id/like", requireAuth, limit({ windowMs: 60_000, max: 60 }), async (req, res, next) => {
   try {
     await pool.query("INSERT INTO likes (user_id, post_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [req.user.sub, req.params.id]);
     await pool.query("UPDATE posts SET like_count=(SELECT COUNT(*) FROM likes WHERE post_id=$1) WHERE id=$1", [req.params.id]);
@@ -631,7 +639,7 @@ app.post("/api/posts/:id/like", requireAuth, rateLimit({ windowMs: 60_000, max: 
   } catch (error) { next(error); }
 });
 
-app.delete("/api/posts/:id/like", requireAuth, rateLimit({ windowMs: 60_000, max: 60 }), async (req, res, next) => {
+app.delete("/api/posts/:id/like", requireAuth, limit({ windowMs: 60_000, max: 60 }), async (req, res, next) => {
   try {
     await pool.query("DELETE FROM likes WHERE user_id=$1 AND post_id=$2", [req.user.sub, req.params.id]);
     await pool.query("UPDATE posts SET like_count=(SELECT COUNT(*) FROM likes WHERE post_id=$1) WHERE id=$1", [req.params.id]);
@@ -679,7 +687,7 @@ app.get("/api/gifts", requireAuth, async (_req, res, next) => {
   catch (error) { next(error); }
 });
 
-app.post("/api/gifts/send", requireAuth, rateLimit({ windowMs: 60_000, max: 30 }), async (req, res, next) => {
+app.post("/api/gifts/send", requireAuth, limit({ windowMs: 60_000, max: 30 }), async (req, res, next) => {
   let client;
   try {
     const body = z.object({ giftId: z.string().uuid(), recipientId: z.string().uuid(), quantity: z.number().int().min(1).max(100).default(1), liveRoomId: z.string().optional() }).parse(req.body);
@@ -753,7 +761,7 @@ app.get("/api/wallet", requireAuth, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-app.post("/api/withdrawals", requireAuth, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+app.post("/api/withdrawals", requireAuth, limit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
   const client = await pool.connect();
   try {
     const body = z.object({ cents: z.number().int().safe().min(500), payoutDestination: z.string().min(3).max(500) }).parse(req.body);
@@ -818,7 +826,7 @@ app.get("/api/notifications", requireAuth, async (req, res, next) => {
   catch (error) { next(error); }
 });
 
-app.post("/api/push/register", requireAuth, rateLimit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
+app.post("/api/push/register", requireAuth, limit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
   try {
     const body = z.object({
       token: z.string().regex(/^(?:Exponent|Expo)PushToken\[[A-Za-z0-9._-]{10,}\]$/),
@@ -917,7 +925,7 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res, next) =
   } catch (error) { return next(error); }
 });
 
-app.post("/api/conversations/:id/messages", requireAuth, rateLimit({ windowMs: 60_000, max: 30 }), async (req, res, next) => {
+app.post("/api/conversations/:id/messages", requireAuth, limit({ windowMs: 60_000, max: 30 }), async (req, res, next) => {
   try {
     const conversationId = z.string().uuid().safeParse(req.params.id);
     const body = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
@@ -950,20 +958,27 @@ io.use((socket, next) => {
 });
 
 io.on("connection", (socket) => {
-  let eventWindowStartedAt = Date.now();
-  let eventCount = 0;
-  const isSocketRateLimited = () => {
-    const now = Date.now();
-    if (now - eventWindowStartedAt >= 60_000) {
-      eventWindowStartedAt = now;
-      eventCount = 0;
+  const consumeSocketQuota = async () => {
+    try {
+      return await consumeRateLimit({
+        queryable: pool,
+        hashSecret: rateLimitHashSecret,
+        identity: `user:${socket.data.userId}`,
+        scope: "socket:events",
+        windowMs: 60_000,
+        max: 40
+      });
+    } catch {
+      return { allowed: false, retryAfter: 5, unavailable: true };
     }
-    eventCount += 1;
-    return eventCount > 40;
   };
   socket.on("join:conversation", async (conversationId, acknowledge) => {
     const reply = typeof acknowledge === "function" ? acknowledge : () => {};
-    if (isSocketRateLimited()) return reply({ error: "Too many events; try again later" });
+    const quota = await consumeSocketQuota();
+    if (!quota.allowed) return reply({
+      error: quota.unavailable ? "Realtime request protection is temporarily unavailable" : "Too many events; try again later",
+      retryAfter: quota.retryAfter
+    });
     try {
       const parsed = z.string().uuid().safeParse(conversationId);
       if (!parsed.success) return reply({ error: "Invalid conversation id" });
@@ -981,7 +996,11 @@ io.on("connection", (socket) => {
   });
   socket.on("message", async (payload, acknowledge) => {
     const reply = typeof acknowledge === "function" ? acknowledge : () => {};
-    if (isSocketRateLimited()) return reply({ error: "Too many events; try again later" });
+    const quota = await consumeSocketQuota();
+    if (!quota.allowed) return reply({
+      error: quota.unavailable ? "Realtime request protection is temporarily unavailable" : "Too many events; try again later",
+      retryAfter: quota.retryAfter
+    });
     try {
       const body = z.object({
         conversationId: z.string().uuid(),
@@ -1055,6 +1074,9 @@ app.get("/api/admin/stats", requireAuth, requireAdmin, async (_req, res, next) =
 });
 
 app.use((error, _req, res, _next) => {
+  if (error instanceof SupabaseStorageError) {
+    return res.status(error.status).json({ error: error.message, code: error.code });
+  }
   if (error instanceof SupabaseIdentityError || error instanceof SupabaseAuthApiError) {
     return res.status(error.status).json({ error: error.message, code: error.code });
   }
@@ -1073,7 +1095,10 @@ try {
   const schema = config.supabaseAuthEnabled
     ? await assertLiveSchema(pool)
     : await assertApplicationSchema(pool);
-  console.info(`Validated ${schema.checkedTables.length} database tables before accepting traffic`);
+  if (mediaPostsEnabled) await assertMediaSchema(pool);
+  await assertRateLimitSchema(pool);
+  startRateLimitCleanup(pool);
+  console.info(`Validated ${schema.checkedTables.length} database tables and shared rate-limit storage before accepting traffic`);
   server.listen(port, "0.0.0.0", () => console.log(`LOOPIT API listening on http://0.0.0.0:${port}`));
 } catch (error) {
   console.error("LOOPIT API startup blocked by database schema compatibility check:", error.message);

@@ -15,7 +15,7 @@ button { background: #7c3aed; color: white; font-weight: 800; cursor: pointer; }
 .empty h1 { font-size: clamp(36px, 8vw, 72px); margin: 0; }
 .empty p { color: #a1a1aa; }
 article { margin-bottom: 24px; background: #18181b; border-radius: 16px; overflow: hidden; padding-bottom: 16px; }
-article video { width: 100%; max-height: 560px; background: #000; }
+.media { display: block; width: 100%; max-height: 560px; object-fit: contain; background: #000; }
 article h2, article p, article small { margin-left: 16px; }
 
 .comments { margin: 16px; padding-top: 12px; border-top: 1px solid #27272a; }
@@ -40,3 +40,5 @@ button:disabled { opacity: .6; cursor: default; }
 .search { display: flex; gap: 8px; margin-bottom: 16px; }
 .search input { flex: 1; min-width: 0; }
 .row { display: block; width: 100%; text-align: left; margin-bottom: 8px; background: #18181b; }
+.compose { display: grid; gap: 10px; }
+textarea { border: 0; border-radius: 10px; padding: 10px 12px; background: #18181b; color: white; font: inherit; resize: vertical; }

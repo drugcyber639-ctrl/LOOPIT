@@ -27,6 +27,8 @@ test("synthetic Supabase baseline matches the live schema contract", { skip: !po
   const fixturePath = fileURLToPath(new URL("./fixtures/live-schema.sql", import.meta.url));
   const fixture = await readFile(fixturePath, "utf8");
   await pool.query(fixture);
+  const rateLimitMigration = await readFile(new URL("../migrations/004_shared_rate_limits.sql", import.meta.url), "utf8");
+  await pool.query(rateLimitMigration);
   await pool.query(`
     INSERT INTO public.users (id,name,email)
     SELECT gen_random_uuid(), 'Legacy profile ' || n, 'legacy-' || n || '@example.test'

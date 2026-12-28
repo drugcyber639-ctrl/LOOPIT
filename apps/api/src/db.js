@@ -27,6 +27,8 @@ const poolConnectionString = (() => {
   }
   return url.toString();
 })();
+// Supabase database certificates chain to Supabase's own CA, so verification needs it (PEM).
+const databaseCa = process.env.DATABASE_SSL_CA?.replace(/\\n/g, "\n");
 const poolMax = Number(process.env.DATABASE_POOL_MAX || 10);
 
 if (!Number.isSafeInteger(poolMax) || poolMax < 1 || poolMax > 100) {
@@ -35,7 +37,7 @@ if (!Number.isSafeInteger(poolMax) || poolMax < 1 || poolMax > 100) {
 
 export const pool = new Pool({
   connectionString: poolConnectionString,
-  ssl: useTls ? { rejectUnauthorized: true } : false,
+  ssl: useTls ? { rejectUnauthorized: true, ...(databaseCa ? { ca: databaseCa } : {}) } : false,
   max: poolMax,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 10_000

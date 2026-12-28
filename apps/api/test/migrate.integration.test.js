@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -166,4 +167,73 @@ test("does not require session-level state to hold the migration lock", migratio
   const source = await readFile(runnerPath, "utf8");
   assert.match(source, /pg_advisory_xact_lock/);
   assert.doesNotMatch(source, /pg_advisory_lock\(/);
+});
+
+
+test("MIGRATION_FILES applies 004 alone while 003 remains pending", migrationTests, async () => {
+  const databaseName = `loopit_migration_allowlist_test_${process.pid}`;
+  await adminPool.query(`CREATE DATABASE ${databaseName}`);
+  const target = new URL(databaseUrl);
+  target.pathname = `/${databaseName}`;
+  const targetUrl = target.toString();
+  try {
+    const setup = new pg.Client({ connectionString: targetUrl });
+    await setup.connect();
+    try {
+      await setup.query(`
+        CREATE TABLE public.loopit_schema_migrations (
+          filename TEXT PRIMARY KEY,
+          checksum TEXT NOT NULL,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      for (const filename of ["001_init.sql", "002_security_ledger.sql"]) {
+        const sql = await readFile(new URL(`../migrations/${filename}`, import.meta.url), "utf8");
+        const checksum = createHash("sha256").update(sql).digest("hex");
+        await setup.query(
+          "INSERT INTO public.loopit_schema_migrations (filename,checksum) VALUES ($1,$2)",
+          [filename, checksum]
+        );
+      }
+    } finally {
+      await setup.end();
+    }
+
+    const run = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [runnerPath], {
+        cwd: apiRoot,
+        env: {
+          ...process.env,
+          DATABASE_URL: targetUrl,
+          ALLOW_REMOTE_MIGRATIONS: "false",
+          MIGRATION_FILES: "004_shared_rate_limits.sql"
+        },
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+      child.on("close", (code) => resolve({ code, stdout, stderr }));
+      child.on("error", (error) => resolve({ code: -1, stdout, stderr: String(error) }));
+    });
+    assert.equal(run.code, 0, `${run.stdout}\n${run.stderr}`);
+
+    const verify = new pg.Client({ connectionString: targetUrl });
+    await verify.connect();
+    try {
+      const history = await verify.query("SELECT filename FROM public.loopit_schema_migrations ORDER BY filename");
+      assert.deepEqual(history.rows.map((row) => row.filename), [
+        "001_init.sql",
+        "002_security_ledger.sql",
+        "004_shared_rate_limits.sql"
+      ]);
+      const table = await verify.query("SELECT to_regclass('public.loopit_rate_limit_counters') AS name");
+      assert.equal(table.rows[0].name, "loopit_rate_limit_counters");
+    } finally {
+      await verify.end();
+    }
+  } finally {
+    await adminPool.query(`DROP DATABASE IF EXISTS ${databaseName}`);
+  }
 });

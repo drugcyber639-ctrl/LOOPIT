@@ -1,6 +1,7 @@
 import express from "express";
 import { z } from "zod";
 import { rateLimit } from "./security.js";
+import { SupabaseStorageError } from "./supabase-storage.js";
 import {
   createSupabaseIdentityMiddleware, bootstrapApplicationProfile,
   LegacyProfileClaimRequiredError
@@ -10,6 +11,7 @@ import {
   setSupabaseSessionCookie, clearSupabaseSessionCookie
 } from "./supabase-session.js";
 import { listPublishedPosts, listPostComments, createPostComment } from "./live-content.js";
+import { createPost, attachMedia } from "./live-media.js";
 import { countLikes, setLike, setFollow, viewerState, getPublicProfile, search } from "./live-social.js";
 
 export function createLiveApiRouter({
@@ -17,6 +19,8 @@ export function createLiveApiRouter({
   authApi,
   storageApi = null,
   socialEnabled = false,
+  mediaPostsEnabled = false,
+  mediaUploadsEnabled = false,
   sessionSecret,
   verifyUser,
   secureCookies = process.env.NODE_ENV === "production"
@@ -25,6 +29,7 @@ export function createLiveApiRouter({
     throw new Error("Live API router requires a database, Supabase Auth client, and session secret");
   }
   const router = express.Router();
+  const limit = (options) => rateLimit({ queryable, hashSecret: process.env.RATE_LIMIT_HASH_SECRET || sessionSecret, ...options });
   const getToken = (req) => getSupabaseAccessToken(req, sessionSecret);
   const identityOptions = { queryable, getToken, ...(verifyUser ? { verifyUser } : {}) };
   const requireIdentity = createSupabaseIdentityMiddleware(identityOptions);
@@ -33,7 +38,7 @@ export function createLiveApiRouter({
     allowUnlinkedProfile: true
   });
 
-  router.post("/auth/register", rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+  router.post("/auth/register", limit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
     try {
       const body = z.object({
         displayName: z.string().trim().min(1).max(80),
@@ -48,7 +53,7 @@ export function createLiveApiRouter({
     } catch (error) { return next(error); }
   });
 
-  router.post("/auth/login", rateLimit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
+  router.post("/auth/login", limit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
     try {
       const body = z.object({
         email: z.string().email(),
@@ -82,7 +87,7 @@ export function createLiveApiRouter({
     }
   });
 
-  router.post("/auth/recover", rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+  router.post("/auth/recover", limit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
     try {
       const body = z.object({ email: z.string().email() }).parse(req.body);
       const redirectTo = req.get("x-loopit-client") === "mobile"
@@ -96,7 +101,7 @@ export function createLiveApiRouter({
     } catch (error) { return next(error); }
   });
 
-  router.post("/auth/password", requireBootstrapIdentity, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+  router.post("/auth/password", requireBootstrapIdentity, limit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
     try {
       const body = z.object({ password: z.string().min(8).max(128) }).parse(req.body);
       const token = getToken(req);
@@ -106,7 +111,7 @@ export function createLiveApiRouter({
     } catch (error) { return next(error); }
   });
 
-  router.post("/auth/refresh", rateLimit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
+  router.post("/auth/refresh", limit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
     try {
       const webClient = req.get("x-loopit-client") === "web";
       const refreshToken = webClient
@@ -161,40 +166,71 @@ export function createLiveApiRouter({
     return res.json({ user: _req.user });
   });
 
-  if (storageApi) {
-    router.post("/media/upload-intents", requireIdentity, rateLimit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
+  router.post("/auth/verify-callback", requireBootstrapIdentity, (req, res) => {
+    const body = z.object({ type: z.enum(["signup", "recovery", "email_change"]) }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ verified: false, error: "Invalid authentication callback." });
+    return res.json({ verified: true, type: body.data.type });
+  });
+
+  const mediaEnabled = Boolean(storageApi) && mediaPostsEnabled && mediaUploadsEnabled;
+
+  router.post("/media/upload-intents", (req, res, next) => {
+    if (!mediaEnabled) return res.status(503).json({ error: "Photo and video uploads are temporarily disabled." });
+    return requireIdentity(req, res, next);
+  }, limit({ windowMs: 60_000, max: 5 }), async (req, res, next) => {
       try {
         const body = z.object({
-          contentType: z.enum(["video/mp4", "video/webm", "video/quicktime"]),
+          contentType: z.string().max(100),
           fileSize: z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
         }).parse(req.body);
-        const intent = await storageApi.createVideoUploadIntent({
-          authUserId: req.authUser.authUserId,
-          contentType: body.contentType,
-          fileSize: body.fileSize
-        });
+        const input = { authUserId: req.authUser.authUserId, contentType: body.contentType, fileSize: body.fileSize };
+        const intent = body.contentType.startsWith("image/")
+          ? await storageApi.createImageUploadIntent(input)
+          : await storageApi.createVideoUploadIntent(input);
         return res.status(201).json({ upload: intent });
-      } catch (error) { return next(error); }
-    });
-  }
+      } catch (error) {
+        if (error instanceof SupabaseStorageError) return res.status(error.status).json({ error: error.message, code: error.code });
+        return next(error);
+      }
+  });
+
+  router.post("/posts", requireIdentity, limit({ windowMs: 60_000, max: 10 }), async (req, res, next) => {
+    try {
+      const body = z.object({
+        title: z.string().trim().min(1).max(120),
+        body: z.string().trim().max(2200).default(""),
+        mediaPath: z.string().max(200).optional()
+      }).parse(req.body);
+      let media = null;
+      if (body.mediaPath) {
+        if (!mediaEnabled) return res.status(503).json({ error: "Photo and video posts are not enabled yet." });
+        media = await storageApi.inspectUpload({ authUserId: req.authUser.authUserId, path: body.mediaPath });
+      }
+      const post = await createPost(queryable, { profileId: req.user.id, title: body.title, body: body.body, media });
+      return res.status(201).json({ post });
+    } catch (error) {
+      if (error?.code === "23505") return res.status(409).json({ error: "That upload is already published." });
+      if (error instanceof SupabaseStorageError) return res.status(error.status).json({ error: error.message, code: error.code });
+      return next(error);
+    }
+  });
 
   router.get("/feed", async (_req, res, next) => {
     try {
       const posts = await listPublishedPosts(queryable, { limit: 50 });
       const likes = socialEnabled ? await countLikes(queryable, posts.map((post) => post.id)) : null;
       return res.json({
-        features: { social: socialEnabled },
-        posts: posts.map((post) => ({
+        features: { social: socialEnabled, media: mediaEnabled },
+        posts: await attachMedia(queryable, mediaEnabled ? storageApi : null, posts.map((post) => ({
           ...post,
           caption: post.body,
-          media_url: null,
           like_count: likes ? likes.get(post.id) || 0 : null
-        }))
+        })))
       });
     } catch (error) { return next(error); }
   });
 
-  router.get("/search", rateLimit({ windowMs: 60_000, max: 30 }), async (req, res, next) => {
+  router.get("/search", limit({ windowMs: 60_000, max: 30 }), async (req, res, next) => {
     try {
       const term = z.string().trim().min(2).max(60).safeParse(req.query.q);
       if (!term.success) return res.status(400).json({ error: "Enter 2 to 60 characters to search." });
@@ -207,12 +243,13 @@ export function createLiveApiRouter({
       if (!z.string().uuid().safeParse(req.params.id).success) return res.status(404).json({ error: "Profile not found" });
       const profile = await getPublicProfile(queryable, req.params.id, { follows: socialEnabled });
       if (!profile) return res.status(404).json({ error: "Profile not found" });
+      profile.posts = await attachMedia(queryable, mediaEnabled ? storageApi : null, profile.posts);
       return res.json({ profile });
     } catch (error) { return next(error); }
   });
 
   if (socialEnabled) {
-    const writeLimit = rateLimit({ windowMs: 60_000, max: 60 });
+    const writeLimit = limit({ windowMs: 60_000, max: 60 });
     const validId = (value) => z.string().uuid().safeParse(value).success;
 
     router.get("/me/social", requireIdentity, async (req, res, next) => {
@@ -251,7 +288,7 @@ export function createLiveApiRouter({
     } catch (error) { return next(error); }
   });
 
-  router.post("/posts/:id/comments", requireIdentity, rateLimit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
+  router.post("/posts/:id/comments", requireIdentity, limit({ windowMs: 60_000, max: 20 }), async (req, res, next) => {
     try {
       const body = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body);
       const comment = await createPostComment(queryable, {
