@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { createLiveApiRouter } from "../src/live-api-router.js";
 import { SupabaseStorageError } from "../src/supabase-storage.js";
 import { SupabaseIdentityError } from "../src/supabase-identity.js";
+import { verifySupabaseAccessToken } from "../src/supabase-identity.js";
 
 const authUserId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
 const profileId = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
@@ -158,6 +159,78 @@ test("expired or invalid confirmation tokens never verify successfully", async (
       headers: { Authorization: "Bearer expired-session-token-1234567890", "Content-Type": "application/json" },
       body: JSON.stringify({ type: "signup" })
     });
+    assert.equal(response.status, 401);
+    const body = await response.json();
+    assert.equal(body.code, "INVALID_TOKEN");
+    assert.equal(body.verified, undefined);
+  } finally { await server.close(); }
+});
+
+
+function supabaseAuthVerifier(fetchImpl) {
+  return (token) => verifySupabaseAccessToken(token, {
+    supabaseUrl: "https://loopit-test.supabase.co",
+    publishableKey: "sb_publishable_test_key",
+    fetchImpl
+  });
+}
+
+async function verifyCallback(server, token, type = "signup") {
+  return fetch(`${server.url}/api/auth/verify-callback`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ type })
+  });
+}
+
+test("callback success requires a Supabase Auth user lookup for a confirmed account", async () => {
+  const seen = [];
+  const server = await withServer(null, supabaseAuthVerifier(async (url, options) => {
+    seen.push({ url: String(url), options });
+    return new Response(JSON.stringify({
+      id: authUserId,
+      email: "member@example.test",
+      email_confirmed_at: "2026-12-19T00:00:00.000Z"
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }));
+  try {
+    const token = "valid-supabase-access-token-123456";
+    const response = await verifyCallback(server, token);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { verified: true, type: "signup" });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].url, "https://loopit-test.supabase.co/auth/v1/user");
+    assert.equal(seen[0].options.headers.apikey, "sb_publishable_test_key");
+    assert.equal(seen[0].options.headers.Authorization, `Bearer ${token}`);
+  } finally { await server.close(); }
+});
+
+test("expired Supabase access token cannot verify an authentication callback", async () => {
+  const server = await withServer(null, supabaseAuthVerifier(async () =>
+    new Response(JSON.stringify({ code: "session_expired", msg: "Session expired" }), {
+      status: 401, headers: { "content-type": "application/json" }
+    })
+  ));
+  try {
+    const response = await verifyCallback(server, "expired-supabase-access-token-123456");
+    assert.equal(response.status, 401);
+    const body = await response.json();
+    assert.equal(body.code, "INVALID_TOKEN");
+    assert.equal(body.verified, undefined);
+  } finally { await server.close(); }
+});
+
+test("invalid Supabase access token cannot verify an authentication callback", async () => {
+  const server = await withServer(null, supabaseAuthVerifier(async () =>
+    new Response(JSON.stringify({ code: "invalid_token", msg: "Invalid JWT" }), {
+      status: 401, headers: { "content-type": "application/json" }
+    })
+  ));
+  try {
+    const response = await verifyCallback(server, "forged-supabase-access-token-123456");
     assert.equal(response.status, 401);
     const body = await response.json();
     assert.equal(body.code, "INVALID_TOKEN");
