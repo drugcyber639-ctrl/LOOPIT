@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { acceptsUploadMime, inspectMediaFile, rateLimit } from "../src/security.js";
+import { acceptsUploadMime, inspectMediaFile, rateLimit, hashRateLimitIdentity } from "../src/security.js";
 import { createHmac } from "node:crypto";
 import { verifyStripeSignature } from "../src/payments.js";
 
@@ -25,56 +25,41 @@ test("upload signature must match the declared media type", async () => {
   }
 });
 
-test("rate limit rejects requests beyond its window quota", () => {
-  const middleware = rateLimit({ windowMs: 60_000, max: 1 });
-  const req = { ip: "127.0.0.1", baseUrl: "/api", path: "/test" };
-  let nextCount = 0;
-  let statusCode;
-  const res = {
-    setHeader() {},
-    status(code) {
-      statusCode = code;
-      return this;
-    },
-    json() {
-      return this;
-    }
-  };
+function createFakeRateLimitStore() {
+ const windows=new Map();
+ return {async query(_sql,[identityHash,scope,windowMs,max]){
+  const key=`${identityHash.toString("hex")}:${scope}`,now=Date.now(),current=windows.get(key);
+  const next=!current||current.expiresAt<=now?{count:1,expiresAt:now+windowMs}:{count:Math.min(current.count+1,max+1),expiresAt:current.expiresAt};
+  windows.set(key,next);return{rows:[{request_count:next.count,expires_at:new Date(next.expiresAt)}]};
+ }};
+}
+function responseRecorder(){return{statusCode:200,headers:{},body:null,setHeader(n,v){this.headers[n]=v;},status(c){this.statusCode=c;return this;},json(b){this.body=b;return this;}};}
 
-  middleware(req, res, () => { nextCount += 1; });
-  middleware(req, res, () => { nextCount += 1; });
-  assert.equal(nextCount, 1);
-  assert.equal(statusCode, 429);
+test("authenticated quotas use stable user IDs across sessions and IP changes",async()=>{
+ const middleware=rateLimit({queryable:createFakeRateLimitStore(),hashSecret:"unit-test-rate-limit-secret-32-characters",windowMs:60000,max:1,scope:"unit:write"});
+ const invoke=async(authUserId,ip)=>{const res=responseRecorder();let nextCount=0;await middleware({authUser:{authUserId},ip,method:"POST",path:"/write"},res,()=>{nextCount++;});return{status:res.statusCode,nextCount};};
+ assert.deepEqual(await invoke("user-a","127.0.0.1"),{status:200,nextCount:1});
+ assert.deepEqual(await invoke("user-b","127.0.0.1"),{status:200,nextCount:1});
+ assert.deepEqual(await invoke("user-a","10.0.0.2"),{status:429,nextCount:0});
 });
 
-test("authenticated rate limits are isolated per user rather than shared by IP", () => {
-  const middleware = rateLimit({ windowMs: 60_000, max: 1 });
-  const makeRequest = (authUserId, ip = "127.0.0.1") => ({ ip, baseUrl: "/api", path: "/write", authUser: { authUserId } });
-  const outcomes = [];
-  const invoke = (req) => {
-    let statusCode = 200;
-    middleware(req, { setHeader() {}, status(code) { statusCode = code; return this; }, json() { return this; } }, () => {});
-    outcomes.push(statusCode);
-  };
-  invoke(makeRequest("user-a"));
-  invoke(makeRequest("user-b"));
-  invoke(makeRequest("user-a", "10.0.0.2"));
-  assert.deepEqual(outcomes, [200, 200, 429]);
+test("anonymous quotas use client IP rather than rotatable bearer tokens or cookies",async()=>{
+ const middleware=rateLimit({queryable:createFakeRateLimitStore(),hashSecret:"unit-test-rate-limit-secret-32-characters",windowMs:60000,max:1,scope:"unit:anonymous"});
+ const invoke=async(ip,token)=>{const res=responseRecorder();let nextCount=0;await middleware({ip,method:"GET",path:"/feed",headers:{authorization:`Bearer ${token}`,cookie:`loopit_session=${token}`}},res,()=>{nextCount++;});return{status:res.statusCode,nextCount};};
+ assert.deepEqual(await invoke("127.0.0.1","session-one"),{status:200,nextCount:1});
+ assert.deepEqual(await invoke("127.0.0.1","session-two"),{status:429,nextCount:0});
+ assert.deepEqual(await invoke("10.0.0.2","session-three"),{status:200,nextCount:1});
 });
 
-test("pre-auth API limits isolate bearer sessions sharing the same client IP", () => {
-  const middleware = rateLimit({ windowMs: 60_000, max: 1 });
-  const outcomes = [];
-  const invoke = (token, ip = "127.0.0.1") => {
-    let statusCode = 200;
-    middleware({ ip, baseUrl: "/api", path: "/feed", headers: { authorization: `Bearer ${token}` } },
-      { setHeader() {}, status(code) { statusCode = code; return this; }, json() { return this; } }, () => {});
-    outcomes.push(statusCode);
-  };
-  invoke("user-a-session-token");
-  invoke("user-b-session-token");
-  invoke("user-a-session-token", "10.0.0.2");
-  assert.deepEqual(outcomes, [200, 200, 429]);
+test("rate-limit identities are HMAC-SHA256 digests, not raw identifiers",()=>{
+ const digest=hashRateLimitIdentity("user:member-123","unit-test-rate-limit-secret-32-characters");
+ assert.equal(Buffer.isBuffer(digest),true);assert.equal(digest.length,32);assert.notDeepEqual(digest,Buffer.from("user:member-123"));
+});
+
+test("rate limiting fails closed with 503 when PostgreSQL is unavailable",async()=>{
+ const middleware=rateLimit({queryable:{async query(){throw new Error("database unavailable");}},hashSecret:"unit-test-rate-limit-secret-32-characters",windowMs:60000,max:1,scope:"unit:database-error"});
+ const res=responseRecorder();let nextCount=0;await middleware({ip:"127.0.0.1",method:"GET",path:"/"},res,()=>{nextCount++;});
+ assert.equal(res.statusCode,503);assert.equal(res.headers["Retry-After"],"5");assert.equal(res.body.code,"RATE_LIMIT_UNAVAILABLE");assert.equal(nextCount,0);
 });
 
 test("Stripe webhook signature rejects tampering and stale timestamps", () => {

@@ -73,6 +73,8 @@ test("publishes text and video posts against PostgreSQL", { skip: !url }, async 
   const migration = await read("../live-migrations/002_post_media.sql");
   await pool.query(migration);
   await pool.query(migration); // safe to re-run
+  const rateLimitMigration = await read("../migrations/004_shared_rate_limits.sql");
+  await pool.query(rateLimitMigration);
   await pool.query("INSERT INTO auth.users (id) VALUES ($1)", [auth]);
   await pool.query("INSERT INTO public.users (id,name,email,auth_user_id) VALUES ($1,'Me','me@example.test',$2)", [me, auth]);
 

@@ -9,17 +9,24 @@ import { verifySupabaseAccessToken } from "../src/supabase-identity.js";
 
 const authUserId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
 const profileId = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+const rateLimitWindows = new Map();
 
 async function withServer(storageApi, verifyUser, mediaUploadsEnabled = true) {
   const app = express();
   app.use(express.json());
   app.use("/api", createLiveApiRouter({
     queryable: {
-      query: async (_sql, values) => ({
-        rows: values?.[0] === authUserId
+      query: async (sql, values) => {
+        if (sql.includes("INSERT INTO public.loopit_rate_limit_counters")) {
+          const key = `${values[0].toString("hex")}:${values[1]}`, now = Date.now(), current = rateLimitWindows.get(key);
+          const next = !current || current.expiresAt <= now ? { count: 1, expiresAt: now + values[2] } : { count: Math.min(current.count + 1, values[3] + 1), expiresAt: current.expiresAt };
+          rateLimitWindows.set(key, next);
+          return { rows: [{ request_count: next.count, expires_at: new Date(next.expiresAt) }] };
+        }
+        return { rows: values?.[0] === authUserId
           ? [{ id: profileId, name: "Member", email: "member@example.test", auth_user_id: authUserId }]
-          : []
-      })
+          : [] };
+      }
     },
     authApi: {},
     storageApi,
