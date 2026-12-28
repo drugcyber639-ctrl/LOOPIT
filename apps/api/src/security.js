@@ -62,9 +62,6 @@ export function rateLimit({queryable,hashSecret,windowMs,max,scope}){
 }
 
 export async function assertRateLimitSchema(queryable){
-  await queryable.query(
-    "SELECT identity_hash,scope,window_started_at,expires_at,request_count FROM public.loopit_rate_limit_counters LIMIT 0"
-  );
   const result = await queryable.query(`
     SELECT
       has_table_privilege(current_user, 'public.loopit_rate_limit_counters', 'SELECT') AS can_select,
@@ -93,6 +90,9 @@ export async function assertRateLimitSchema(queryable){
   if (!access.rls_enabled) {
     throw new Error("Row-level security must remain enabled on public.loopit_rate_limit_counters");
   }
+  await queryable.query(
+    "SELECT identity_hash,scope,window_started_at,expires_at,request_count FROM public.loopit_rate_limit_counters LIMIT 0"
+  );
 }
 export async function cleanupExpiredRateLimits(queryable,{batchSize=5000}={}){
  if(!queryable||typeof queryable.query!=="function"||!Number.isSafeInteger(batchSize)||batchSize<1||batchSize>50000)throw new Error("PostgreSQL queryable and valid cleanup batch size are required");
