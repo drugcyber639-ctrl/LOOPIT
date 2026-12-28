@@ -2,7 +2,6 @@
 -- Creates one isolated table and one expiry index; no application table,
 -- user record, RLS policy, or unrelated grant is changed.
 -- Apply only after separate review and explicit database-migration approval.
-BEGIN;
 CREATE TABLE IF NOT EXISTS public.loopit_rate_limit_counters (
   identity_hash bytea NOT NULL,
   scope text NOT NULL,
@@ -29,4 +28,3 @@ BEGIN
   END LOOP;
 END
 $$;
-COMMIT;

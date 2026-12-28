@@ -23,6 +23,29 @@ const migrations = files.map((file) => {
   return { file, sql, checksum };
 });
 
+// Optional exact allowlist for an explicitly approved, isolated migration.
+// Without MIGRATION_FILES, the normal behavior remains all pending migrations
+// in lexical order. Never infer an allowlist from a partial or invalid value.
+const migrationFilesSetting = process.env.MIGRATION_FILES;
+const selectedMigrations = (() => {
+  if (migrationFilesSetting === undefined) return migrations;
+  const requested = migrationFilesSetting.split(",").map((file) => file.trim());
+  if (requested.some((file) => !file || path.basename(file) !== file || !file.endsWith(".sql"))) {
+    throw new Error("MIGRATION_FILES must be a comma-separated list of exact .sql filenames");
+  }
+  if (new Set(requested).size !== requested.length) {
+    throw new Error("MIGRATION_FILES must not contain duplicate filenames");
+  }
+  const requestedSet = new Set(requested);
+  const selected = migrations.filter(({ file }) => requestedSet.has(file));
+  const missing = requested.filter((file) => !migrations.some((migration) => migration.file === file));
+  if (missing.length > 0) throw new Error(`Unknown migration file(s): ${missing.join(", ")}`);
+  return selected;
+})();
+if (migrationFilesSetting !== undefined) {
+  console.log(`Applying only explicitly selected migrations: ${selectedMigrations.map(({ file }) => file).join(", ")}`);
+}
+
 let client;
 let transactionStarted = false;
 try {
@@ -83,7 +106,7 @@ try {
     $$;
   `);
 
-  for (const migration of migrations) {
+  for (const migration of selectedMigrations) {
     const recorded = await client.query(
       "SELECT checksum FROM public.loopit_schema_migrations WHERE filename=$1",
       [migration.file]

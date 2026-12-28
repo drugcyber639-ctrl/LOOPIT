@@ -15,6 +15,7 @@ const hashSecret="local-integration-rate-limit-secret-32-characters";
 let pool;
 let admin;
 let instanceDatabaseUrl;
+let apiRoleName;
 
 before(async()=>{
  if(!enabled)return;
@@ -27,10 +28,12 @@ before(async()=>{
  const sql=await readFile(new URL("../migrations/004_shared_rate_limits.sql",import.meta.url),"utf8");
  await pool.query(sql);
  await assertRateLimitSchema(pool);
+ apiRoleName=`loopit_rate_limit_api_${process.pid}`;
+ await admin.query(`CREATE ROLE ${apiRoleName} NOLOGIN`);
 });
 after(async()=>{
  await pool?.end();
- if(admin){await admin.query(`DROP DATABASE IF EXISTS ${databaseName}`);await admin.end();}
+ if(admin){if(apiRoleName)await admin.query(`DROP ROLE IF EXISTS ${apiRoleName}`).catch(()=>{});await admin.query(`DROP DATABASE IF EXISTS ${databaseName}`);await admin.end();}
 });
 
 async function openApiInstance({scope,windowMs=60000,max=2,queryable}={}){
@@ -164,4 +167,33 @@ test("cleanup removes expired rows in bounded batches",{skip:!enabled&&skipReaso
   const remaining=await pool.query("SELECT COUNT(*)::int AS count FROM public.loopit_rate_limit_counters WHERE identity_hash=$1 AND scope=$2",[digest,"integration:cleanup"]);
   assert.equal(remaining.rows[0].count,0);
  }finally{await api.close();}
+});
+
+
+test("a separate non-owner API role cannot use the rate-limit table without explicit reviewed access", { skip: !enabled && skipReason }, async () => {
+ const privileges = await pool.query(`
+  SELECT
+   has_table_privilege($1,'public.loopit_rate_limit_counters','SELECT') AS can_select,
+   has_table_privilege($1,'public.loopit_rate_limit_counters','INSERT') AS can_insert,
+   has_table_privilege($1,'public.loopit_rate_limit_counters','UPDATE') AS can_update,
+   has_table_privilege($1,'public.loopit_rate_limit_counters','DELETE') AS can_delete
+ `, [apiRoleName]);
+ assert.deepEqual(privileges.rows[0], {
+  can_select: false, can_insert: false, can_update: false, can_delete: false
+ });
+ const client = await pool.connect();
+ try {
+  await client.query(`SET ROLE "${apiRoleName}"`);
+  await assert.rejects(
+   () => assertRateLimitSchema(client),
+   /missing SELECT, INSERT, UPDATE, DELETE privilege\(s\)/
+  );
+  await assert.rejects(() => client.query("SELECT * FROM public.loopit_rate_limit_counters"), (error) => error.code === "42501");
+  await assert.rejects(() => client.query("INSERT INTO public.loopit_rate_limit_counters (identity_hash,scope,window_started_at,expires_at,request_count) VALUES (decode(repeat('00',32),'hex'),'permission-test',now(),now()+INTERVAL '1 minute',1)"), (error) => error.code === "42501");
+  await assert.rejects(() => client.query("UPDATE public.loopit_rate_limit_counters SET request_count=2"), (error) => error.code === "42501");
+  await assert.rejects(() => client.query("DELETE FROM public.loopit_rate_limit_counters"), (error) => error.code === "42501");
+ } finally {
+  await client.query("RESET ROLE").catch(()=>{});
+  client.release();
+ }
 });

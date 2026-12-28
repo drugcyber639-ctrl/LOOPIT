@@ -62,7 +62,27 @@ export function rateLimit({queryable,hashSecret,windowMs,max,scope}){
 }
 
 export async function assertRateLimitSchema(queryable){
- await queryable.query("SELECT identity_hash,scope,window_started_at,expires_at,request_count FROM public.loopit_rate_limit_counters LIMIT 0");
+  const result = await queryable.query(`
+    SELECT
+      has_table_privilege(current_user, 'public.loopit_rate_limit_counters', 'SELECT') AS can_select,
+      has_table_privilege(current_user, 'public.loopit_rate_limit_counters', 'INSERT') AS can_insert,
+      has_table_privilege(current_user, 'public.loopit_rate_limit_counters', 'UPDATE') AS can_update,
+      has_table_privilege(current_user, 'public.loopit_rate_limit_counters', 'DELETE') AS can_delete,
+      (relation.relowner = role.oid OR role.rolsuper OR role.rolbypassrls) AS bypasses_rls
+    FROM pg_class AS relation
+    JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+    JOIN pg_roles AS role ON role.rolname = current_user
+    WHERE namespace.nspname = 'public'
+      AND relation.relname = 'loopit_rate_limit_counters'
+      AND relation.relkind IN ('r', 'p')
+  `);
+  const access = result.rows?.[0];
+  const missing = ['SELECT', 'INSERT', 'UPDATE', 'DELETE']
+    .filter((privilege) => !access?.[`can_${privilege.toLowerCase()}`]);
+  if (!access || missing.length > 0 || !access.bypasses_rls) {
+    const detail = missing.length ? `missing ${missing.join(', ')} privilege(s)` : 'does not own the table or bypass row-level security';
+    throw new Error(`API database role ${detail} on public.loopit_rate_limit_counters`);
+  }
 }
 export async function cleanupExpiredRateLimits(queryable,{batchSize=5000}={}){
  if(!queryable||typeof queryable.query!=="function"||!Number.isSafeInteger(batchSize)||batchSize<1||batchSize>50000)throw new Error("PostgreSQL queryable and valid cleanup batch size are required");

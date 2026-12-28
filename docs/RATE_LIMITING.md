@@ -6,7 +6,7 @@ LOOPIT's HTTP rate limits use the existing PostgreSQL connection pool. All API i
 
 Migration `apps/api/migrations/004_shared_rate_limits.sql` creates only `public.loopit_rate_limit_counters` and its expiry index. Its composite primary key is `(identity_hash, scope)`. It stores an HMAC-SHA-256 digest, route scope, window timestamps, and bounded request count—not user IDs, IP addresses, access tokens, refresh tokens, cookies, email addresses, or passwords.
 
-RLS is enabled and privileges are revoked from PUBLIC, `anon`, and `authenticated`. The API database connection role must own the table or receive separately reviewed privileges. No existing application table, record, RLS policy, or unrelated grant is altered. Migration 003 is unchanged.
+RLS is enabled and privileges are revoked from PUBLIC, `anon`, and `authenticated`. No client-role grants are added. The API's effective PostgreSQL role must own the table (recommended) or be a superuser / role with `BYPASSRLS` plus all four required table privileges (`SELECT`, `INSERT`, `UPDATE`, `DELETE`). Ordinary grants to a non-owner do not bypass RLS when the table has no policies. The API now checks these requirements at startup and refuses to serve if they are not met. The migration runner and API both import `apps/api/src/db.js` and use `DATABASE_URL`; when run normally, they therefore use the same effective database role. No existing application table, record, RLS policy, or unrelated grant is altered. Migration 003 is unchanged.
 
 Rollback is `apps/api/migrations/rollback/004_shared_rate_limits.sql`. It drops only this dedicated table and its index, deleting rate-limit history only. **It has not been executed** and requires separate approval.
 
@@ -14,7 +14,7 @@ Rollback is `apps/api/migrations/rollback/004_shared_rate_limits.sql`. It drops 
 
 Each limited request runs one parameterized PostgreSQL `INSERT ... ON CONFLICT ... DO UPDATE`. The composite primary key serializes updates for the same hashed identity and scope. PostgreSQL atomically increments the count or resets an expired window. The count saturates at `max + 1` to avoid integer overflow. Unrelated identities use different primary-key entries.
 
-Authenticated routes use the verified stable Auth/profile subject, not access tokens or cookies, so opening another session does not reset an account quota. Anonymous and pre-auth requests use client IP. Both are HMACed with `RATE_LIMIT_HASH_SECRET`, falling back to the existing Supabase session secret or legacy JWT secret. Changing this key resets effective counter identities; rotate deliberately.
+Authenticated routes use the verified stable Auth/profile subject, not access tokens or cookies, so opening another session does not reset an account quota. Anonymous and pre-auth requests use client IP. Both are HMACed with `RATE_LIMIT_HASH_SECRET`, falling back to the existing Supabase session secret or legacy JWT secret. Every API instance must use the exact same effective secret. Changing this key creates a new digest namespace and effectively resets existing quotas; a rolling rotation can temporarily split counters between old-key and new-key instances. Rotate all instances together during an approved quota-reset window, or design and test a separate dual-key transition before rotating.
 
 Exceeded quotas return HTTP 429 and a positive `Retry-After`. PostgreSQL failures or a missing table fail closed with HTTP 503 and `Retry-After: 5`. API startup checks that the table exists before accepting traffic.
 
@@ -30,6 +30,14 @@ The coarse global limit is 600 requests/minute/IP and auth group limit is 10/min
 
 - This change adds code and migration files only. No database connection or migration was run during implementation.
 - Integration tests apply migration 004 only to a uniquely named disposable local PostgreSQL database created from `MIGRATION_TEST_DATABASE_URL`; non-loopback hosts are rejected.
-- Do not run `npm run migrate` against live Supabase. The existing runner processes all pending migrations in order; migration 003 needs its own review and approval before any environment applies it.
+- The migration runner normally processes every pending migration in lexical filename order. If 003 and 004 are both pending, an unfiltered `npm run migrate` attempts 003 first and then 004; it is not a 004-only procedure.
+- For a separately approved 004-only operation, use the exact allowlist: `MIGRATION_FILES=004_shared_rate_limits.sql npm run migrate -w apps/api`. The runner validates the filename and processes only that selected migration; it leaves a pending 003 untouched. Do not omit `MIGRATION_FILES` when the intention is to apply 004 independently. The allowlist is not approval to run it against any environment.
+- Apply 004 using the same `DATABASE_URL` role that the API will use, so that role owns the new table and bypasses its RLS. If a different migration role is used, stop and review the required ownership / `BYPASSRLS` and table privileges before starting the API. Do not grant access to `anon`, `authenticated`, or `PUBLIC`.
 - Apply migration 004 to a reviewed non-production database only after separate approval, using the same database role as the API, then verify startup and shared-counter behavior.
 - Keep `MEDIA_UPLOADS_ENABLED=false`.
+
+## Reverse-proxy client IPs
+
+Express currently uses its secure default, `trust proxy = false`. This ignores client-supplied `X-Forwarded-For` values, so a direct client cannot rotate its rate-limit identity by spoofing that header. Behind a hosting proxy, however, `req.ip` will normally be the proxy's socket address rather than the originating client address; anonymous clients may therefore share a proxy-level quota.
+
+Do not set `trust proxy = true` blindly. Before enabling forwarded-IP support, verify the exact hosting topology and trusted proxy CIDRs / hop count, and confirm the edge proxy removes incoming forwarded-IP headers and writes its own. Configure Express to trust only those known proxy addresses (or a fixed hop count only when every request follows that exact path), before the rate-limit middleware. Test both legitimate forwarded client IPs and direct spoofed `X-Forwarded-For` requests from untrusted peers. No deployment-specific proxy topology is present in this repository, so this review does not enable proxy trust.

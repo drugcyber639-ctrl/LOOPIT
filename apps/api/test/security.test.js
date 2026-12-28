@@ -1,4 +1,6 @@
 import test from "node:test";
+import express from "express";
+import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -73,4 +75,22 @@ test("Stripe webhook signature rejects tampering and stale timestamps", () => {
   assert.equal(verifyStripeSignature(payload, header, secret, now), true);
   assert.equal(verifyStripeSignature(payload, `t=${timestamp},v1=${"0".repeat(64)}`, secret, now), false);
   assert.equal(verifyStripeSignature(payload, `t=${timestamp - 301},v1=${digest}`, secret, now), false);
+});
+
+
+test("Express default proxy behavior ignores attacker-supplied forwarded IP headers", async () => {
+  const app = express();
+  app.get("/", (req, res) => res.json({ ip: req.ip, remoteAddress: req.socket.remoteAddress }));
+  const server = createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/`, {
+      headers: { "X-Forwarded-For": "198.51.100.123" }
+    });
+    const body = await response.json();
+    assert.equal(body.ip, body.remoteAddress);
+    assert.notEqual(body.ip, "198.51.100.123");
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });
