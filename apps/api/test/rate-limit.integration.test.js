@@ -88,7 +88,7 @@ test("expired windows reset their counters",{skip:!enabled&&skipReason},async()=
  try{
   assert.equal((await get(api,{user})).status,200);
   const digest=hashRateLimitIdentity(`user:${user}`,hashSecret);
-  await pool.query("UPDATE public.loopit_rate_limit_counters SET expires_at=statement_timestamp()-INTERVAL '1 second' WHERE identity_hash=$1 AND scope=$2",[digest,"integration:expired-window"]);
+  await pool.query("UPDATE public.loopit_rate_limit_counters SET window_started_at=statement_timestamp()-INTERVAL '2 seconds',expires_at=statement_timestamp()-INTERVAL '1 second' WHERE identity_hash=$1 AND scope=$2",[digest,"integration:expired-window"]);
   assert.equal((await get(api,{user})).status,200);
  }finally{await api.close();}
 });
@@ -139,7 +139,7 @@ test("cleanup removes expired rows in bounded batches",{skip:!enabled&&skipReaso
  try{
   assert.equal((await get(api,{user})).status,200);
   const digest=hashRateLimitIdentity(`user:${user}`,hashSecret);
-  await pool.query("UPDATE public.loopit_rate_limit_counters SET expires_at=statement_timestamp()-INTERVAL '1 second' WHERE identity_hash=$1 AND scope=$2",[digest,"integration:cleanup"]);
+  await pool.query("UPDATE public.loopit_rate_limit_counters SET window_started_at=statement_timestamp()-INTERVAL '2 seconds',expires_at=statement_timestamp()-INTERVAL '1 second' WHERE identity_hash=$1 AND scope=$2",[digest,"integration:cleanup"]);
   assert.equal(await cleanupExpiredRateLimits(pool,{batchSize:10}),1);
   const remaining=await pool.query("SELECT COUNT(*)::int AS count FROM public.loopit_rate_limit_counters WHERE identity_hash=$1 AND scope=$2",[digest,"integration:cleanup"]);
   assert.equal(remaining.rows[0].count,0);

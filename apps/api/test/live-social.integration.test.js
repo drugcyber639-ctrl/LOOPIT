@@ -38,6 +38,8 @@ test("likes, follows, profiles and search work against PostgreSQL", { skip: !url
   const migration = await read("../live-migrations/001_social_likes_follows.sql");
   await pool.query(migration);
   await pool.query(migration); // safe to re-run
+  const rateLimitMigration = await read("../migrations/004_shared_rate_limits.sql");
+  await pool.query(rateLimitMigration);
 
   const me = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
   const other = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12";
